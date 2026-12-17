@@ -7,27 +7,37 @@ from app.imaging import render_translated_image
 
 
 class ImageRenderingTests(unittest.TestCase):
-    def test_fills_only_inside_ellipse_bubble_and_renders_translation(self):
+    def test_removes_original_text_without_replacing_bubble_background(self):
         source = io.BytesIO()
-        Image.new("RGB", (240, 160), "#b0b0b0").save(source, format="PNG")
+        base = Image.new("RGB", (160, 100))
+        pixels = base.load()
+        for y in range(100):
+            for x in range(160):
+                shade = 150 + x // 4
+                pixels[x, y] = (shade, shade, shade)
+        draw = ImageDraw.Draw(base)
+        draw.text((25, 40), "OLD", fill="#000000")
+        base.save(source, format="PNG")
 
         result = render_translated_image(
             source.getvalue(),
             [{
-                "box_2d": [250, 250, 750, 750],
+                "box_2d": [100, 100, 900, 900],
+                "text_box_2d": [390, 140, 620, 370],
                 "bubble_shape": "ellipse",
-                "translated_text": "Xin chào bạn",
-                "bg_color_hex": "#FFFFFF",
+                "translated_text": "OK",
+                "bg_color_hex": "#B0B0B0",
                 "text_color_hex": "#000000",
             }],
         )
 
         with Image.open(io.BytesIO(result)) as rendered:
             self.assertEqual(rendered.format, "PNG")
-            self.assertEqual(rendered.size, (240, 160))
-            self.assertEqual(rendered.getpixel((0, 0)), (176, 176, 176))
-            self.assertEqual(rendered.getpixel((120, 50)), (255, 255, 255))
-            self.assertEqual(rendered.getpixel((64, 42)), (176, 176, 176))
+            self.assertEqual(rendered.size, (160, 100))
+            self.assertEqual(rendered.getpixel((5, 5)), (151, 151, 151))
+            self.assertEqual(rendered.getpixel((60, 30)), (165, 165, 165))
+            restored_pixel = rendered.getpixel((30, 45))
+            self.assertLessEqual(max(abs(channel - 157) for channel in restored_pixel), 2)
 
     def test_does_not_render_sfx_or_fill_its_box(self):
         source = io.BytesIO()
@@ -37,6 +47,7 @@ class ImageRenderingTests(unittest.TestCase):
             source.getvalue(),
             [{
                 "box_2d": [200, 200, 800, 800],
+                "text_box_2d": [400, 400, 600, 600],
                 "bubble_shape": "rectangle",
                 "translated_text": "ẦM",
                 "is_sfx": True,
@@ -48,6 +59,28 @@ class ImageRenderingTests(unittest.TestCase):
         with Image.open(io.BytesIO(result)) as rendered:
             self.assertEqual(rendered.getpixel((60, 40)), (176, 176, 176))
 
+    def test_removes_colored_ink_when_model_reports_text_outline_color(self):
+        source = io.BytesIO()
+        base = Image.new("RGB", (160, 100), "#303030")
+        ImageDraw.Draw(base).text((25, 40), "OLD", fill="#B41414")
+        base.save(source, format="PNG")
+
+        result = render_translated_image(
+            source.getvalue(),
+            [{
+                "box_2d": [100, 100, 900, 900],
+                "text_box_2d": [390, 140, 620, 370],
+                "bubble_shape": "ellipse",
+                "translated_text": "OK",
+                "bg_color_hex": "#303030",
+                "text_color_hex": "#FFFFFF",
+            }],
+        )
+
+        with Image.open(io.BytesIO(result)) as rendered:
+            pixel = rendered.getpixel((30, 45))
+            self.assertLess(max(abs(channel - 48) for channel in pixel), 30)
+
     def test_keeps_long_translation_inside_ellipse_mask(self):
         source = io.BytesIO()
         Image.new("RGB", (120, 80), "#b0b0b0").save(source, format="PNG")
@@ -56,6 +89,7 @@ class ImageRenderingTests(unittest.TestCase):
             source.getvalue(),
             [{
                 "box_2d": [200, 200, 800, 800],
+                "text_box_2d": [400, 400, 600, 600],
                 "bubble_shape": "ellipse",
                 "translated_text": "MỘT CÂU THOẠI DÀI ĐƯỢC TỰ ĐỘNG NGẮT DÒNG",
                 "bg_color_hex": "#FFFFFF",

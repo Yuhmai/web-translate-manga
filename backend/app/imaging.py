@@ -2,6 +2,8 @@ import io
 import re
 from pathlib import Path
 
+import cv2
+import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from app.config import FONT_DIR
@@ -39,6 +41,12 @@ def _rgb(value: str, fallback: tuple[int, int, int]) -> tuple[int, int, int]:
     return tuple(int(value[index:index + 2], 16) for index in (1, 3, 5))
 
 
+def _parse_rgb(value: str) -> tuple[int, int, int] | None:
+    if not COLOR_PATTERN.fullmatch(value or ""):
+        return None
+    return tuple(int(value[index:index + 2], 16) for index in (1, 3, 5))
+
+
 def _pixel_box(box: list, width: int, height: int) -> tuple[int, int, int, int] | None:
     if not isinstance(box, (list, tuple)) or len(box) != 4:
         return None
@@ -51,6 +59,64 @@ def _pixel_box(box: list, width: int, height: int) -> tuple[int, int, int, int] 
     if x2 - x1 < 8 or y2 - y1 < 8:
         return None
     return x1, y1, min(width, x2), min(height, y2)
+
+
+def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
+    width, height = image.size
+    text_bounds = _pixel_box(bubble.get("text_box_2d", []), width, height)
+    bubble_bounds = _pixel_box(bubble.get("box_2d", []), width, height)
+    shape = bubble.get("bubble_shape")
+    text_color = _parse_rgb(bubble.get("text_color_hex", ""))
+    bg_color = _parse_rgb(bubble.get("bg_color_hex", ""))
+    if (
+        text_bounds is None
+        or bubble_bounds is None
+        or not isinstance(shape, str)
+        or shape not in SUPPORTED_BUBBLE_SHAPES
+        or text_color is None
+        or bg_color is None
+        or np.linalg.norm(np.subtract(text_color, bg_color)) < 40
+    ):
+        return image
+
+    x1, y1, x2, y2 = text_bounds
+    source = np.asarray(image)
+    text_region = source[y1:y2, x1:x2].astype(np.int16)
+    ink_distance = np.linalg.norm(text_region - np.asarray(text_color, dtype=np.int16), axis=2)
+    background_distance = np.linalg.norm(text_region - np.asarray(bg_color, dtype=np.int16), axis=2)
+    estimated_contrast = np.linalg.norm(np.subtract(text_color, bg_color))
+    likely_ink = (background_distance >= 25) & (ink_distance + 12 < background_distance)
+    contrasting_foreground = background_distance >= max(40, estimated_contrast * 0.24)
+    text_mask = (likely_ink | contrasting_foreground).astype(np.uint8)
+    if not np.any(text_mask):
+        return image
+
+    kernel_size = max(3, min(7, (min(y2 - y1, x2 - x1) // 12) | 1))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+    text_mask = cv2.dilate(text_mask, kernel, iterations=1)
+    inpaint_radius = max(2, min(5, min(y2 - y1, x2 - x1) // 12))
+    padding = max(kernel_size, inpaint_radius * 3)
+    left, top = max(0, x1 - padding), max(0, y1 - padding)
+    right, bottom = min(width, x2 + padding), min(height, y2 + padding)
+    roi_bounds = (left, top, right, bottom)
+    roi_width, roi_height = right - left, bottom - top
+    local_mask = np.zeros((roi_height, roi_width), dtype=np.uint8)
+    local_mask[y1 - top:y2 - top, x1 - left:x2 - left] = text_mask * 255
+    local_bubble_bounds = (
+        bubble_bounds[0] - left,
+        bubble_bounds[1] - top,
+        bubble_bounds[2] - left,
+        bubble_bounds[3] - top,
+    )
+    bubble_mask = np.asarray(_bubble_mask((roi_width, roi_height), local_bubble_bounds, shape))
+    local_mask = cv2.bitwise_and(local_mask, bubble_mask)
+    if not np.any(local_mask):
+        return image
+
+    local_source = source[top:bottom, left:right]
+    cleaned = cv2.inpaint(local_source, local_mask, inpaint_radius, cv2.INPAINT_TELEA)
+    image.paste(Image.fromarray(cleaned), roi_bounds)
+    return image
 
 
 def _bubble_mask(
@@ -111,14 +177,9 @@ def render_translated_image(image_bytes: bytes, bubbles: list[dict]) -> bytes:
     output = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     width, height = output.size
     for bubble in bubbles:
-        if bubble.get("is_sfx") or not str(bubble.get("translated_text", "")).strip():
+        if bubble.get("is_sfx"):
             continue
-        bounds = _pixel_box(bubble.get("box_2d", []), width, height)
-        shape = bubble.get("bubble_shape")
-        if bounds is None or not isinstance(shape, str) or shape not in SUPPORTED_BUBBLE_SHAPES:
-            continue
-        mask = _bubble_mask(output.size, bounds, shape)
-        output.paste(_rgb(bubble.get("bg_color_hex", ""), (255, 255, 255)), mask=mask)
+        output = _erase_original_text(output, bubble)
 
     font_path = _font_path()
     for bubble in bubbles:

@@ -9,6 +9,7 @@ type PageItem = { index: number; image_url: string };
 type Bubble = {
   id: number;
   box_2d: number[];
+  text_box_2d: number[];
   bubble_shape: "ellipse" | "rounded_rectangle" | "rectangle";
   original_text: string;
   translated_text: string;

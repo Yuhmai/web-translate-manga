@@ -2,7 +2,7 @@
 
 Ung dung dich manga/manhwa/manhua/comic tu URL chuong sang tieng Viet. Frontend dung Next.js App Router, TypeScript va Tailwind CSS; backend FastAPI dung SDK chinh thuc `google-genai` de nhan dien va dich cac vung chu trong anh.
 
-Backend lay anh bang `httpx` va BeautifulSoup, co du phong Playwright cho trang render bang JavaScript. Anh duoc proxy kem `Referer` va `User-Agent`; URL noi bo va dia chi IP rieng bi chan de giam rui ro SSRF. Pillow xu ly xoa chu va can giua/dan chu tieng Viet tren trang.
+Backend lay anh bang `httpx` va BeautifulSoup, co du phong Playwright cho trang render bang JavaScript. Anh duoc proxy kem `Referer` va `User-Agent`; URL noi bo va dia chi IP rieng bi chan de giam rui ro SSRF. OpenCV inpaint chi tren net chu goc de giu nen bong thoai/hoa tiet; Pillow can giua va dan chu tieng Viet trong bong thoai.
 
 ## Yeu cau
 
