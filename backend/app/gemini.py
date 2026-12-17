@@ -1,9 +1,16 @@
 import json
+import logging
+import time
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 from app.config import GEMINI_API_KEY, GEMINI_MODEL
+
+logger = logging.getLogger(__name__)
+MAX_GEMINI_ATTEMPTS = 3
+RETRYABLE_GEMINI_CODES = {429, 500, 502, 503, 504}
 
 BUBBLE_SCHEMA = {
     "type": "OBJECT",
@@ -41,18 +48,35 @@ def analyze_page(image_bytes: bytes, mime_type: str) -> dict:
     if not GEMINI_API_KEY:
         raise RuntimeError("Chưa cấu hình GEMINI_API_KEY trong backend/.env")
     client = genai.Client(api_key=GEMINI_API_KEY)
-    response = client.models.generate_content(
-        model=GEMINI_MODEL,
-        contents=[
-            TRANSLATION_PROMPT,
-            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-        ],
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=BUBBLE_SCHEMA,
-            temperature=0.2,
-        ),
+    contents = [
+        TRANSLATION_PROMPT,
+        types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+    ]
+    config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_schema=BUBBLE_SCHEMA,
+        temperature=0.2,
     )
+    for attempt in range(MAX_GEMINI_ATTEMPTS):
+        try:
+            response = client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=contents,
+                config=config,
+            )
+            break
+        except genai_errors.APIError as exc:
+            if exc.code not in RETRYABLE_GEMINI_CODES or attempt == MAX_GEMINI_ATTEMPTS - 1:
+                raise
+            delay = 2 ** attempt
+            logger.warning(
+                "Gemini returned HTTP %s; retrying request in %s seconds (%s/%s)",
+                exc.code,
+                delay,
+                attempt + 1,
+                MAX_GEMINI_ATTEMPTS - 1,
+            )
+            time.sleep(delay)
     if not response.text:
         raise RuntimeError("Gemini không trả về nội dung")
     return json.loads(response.text)
