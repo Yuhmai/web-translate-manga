@@ -1,6 +1,9 @@
 import io
 import math
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
@@ -9,8 +12,10 @@ from app.imaging import (
     _erase_original_text,
     _font_path,
     _layout_text,
+    _normalize_translated_text,
     _normalize_bubble_colors,
     _pixel_box,
+    _pixel_polygon,
     _wrap_text,
     render_translated_image,
 )
@@ -43,6 +48,42 @@ class ImageRenderingTests(unittest.TestCase):
         font = ImageFont.truetype(_font_path(), 18)
         draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
         self.assertEqual(_wrap_text(draw, "Trao yêu thương", font, 10), ["Trao", "yêu", "thương"])
+
+    def test_normalizes_gemini_ellipsis_and_extra_whitespace(self):
+        self.assertEqual(
+            _normalize_translated_text("  Nghe   nói ...,...   "),
+            "Nghe nói...",
+        )
+
+    def test_prefers_be_vietnam_pro_medium_from_fonts_directory(self):
+        arial = Path("C:/Windows/Fonts/arial.ttf")
+        if not arial.is_file():
+            self.skipTest("Windows Arial font is unavailable for this preference test")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            preferred_font = Path(temp_dir) / "BeVietnamPro-Medium.ttf"
+            comic_font = Path(temp_dir) / "comic-viet.ttf"
+            shutil.copyfile(arial, preferred_font)
+            shutil.copyfile(arial, comic_font)
+            with patch("app.imaging.FONT_DIR", Path(temp_dir)), patch("app.imaging._FONT_PATH", None):
+                self.assertEqual(_font_path(), str(preferred_font))
+
+    def test_oval_layout_uses_inset_polygon_and_smaller_font_cap(self):
+        bubble = {
+            "box_2d": [400, 450, 600, 550],
+            "placement_box_2d": [200, 200, 800, 800],
+            "placement_polygon_2d": ellipse_polygon(100, 200, 900, 800),
+            "translated_text": "Nghe nói cô ấy vẫn còn sống.",
+            "text_color_hex": "#000000",
+        }
+        metrics = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+        layout, _ = _layout_text(bubble, (713, 1009), _font_path(), metrics)
+
+        self.assertIsNotNone(layout)
+        original_xs = [point[0] for point in _pixel_polygon(bubble["placement_polygon_2d"], 713, 1009)]
+        inset_xs = [point[0] for point in layout.polygon]
+        self.assertGreater(min(inset_xs), min(original_xs))
+        self.assertLess(max(inset_xs), max(original_xs))
+        self.assertLessEqual(layout.font.size, 20)
 
     def test_vertical_japanese_box_expands_for_vietnamese_typesetting(self):
         source = io.BytesIO()
@@ -163,6 +204,24 @@ class ImageRenderingTests(unittest.TestCase):
         self.assertEqual(status, "inpainted")
         restored_pixel = cleaned.getpixel((30, 45))
         self.assertLessEqual(max(abs(channel - 157) for channel in restored_pixel), 2)
+
+    def test_expands_erase_mask_for_faint_ink_on_uniform_background(self):
+        image = Image.new("RGB", (100, 80), "#FFFFFF")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((49, 39, 50, 41), fill="#000000")
+        draw.point((51, 40), fill="#A0A0A0")
+        bubble = {
+            "box_2d": [300, 300, 700, 700],
+            "placement_polygon_2d": rectangle_polygon(200, 200, 800, 800),
+            "bg_color_hex": "#FFFFFF",
+            "source_text_color_hex": "#000000",
+            "source_outline_color_hex": "#FFFFFF",
+        }
+
+        cleaned, status = _erase_original_text(image, bubble)
+
+        self.assertEqual(status, "inpainted")
+        self.assertGreater(min(cleaned.getpixel((51, 40))), 200)
 
     def test_debug_draw_boxes_adds_red_outline_at_normalized_box(self):
         source = io.BytesIO()

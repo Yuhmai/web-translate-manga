@@ -63,22 +63,33 @@ def _font_path() -> str | None:
     if _FONT_PATH and Path(_FONT_PATH).is_file():
         return _FONT_PATH
     _FONT_PATH = None
-    bundled = sorted(
+    bundled = list(
         path for path in FONT_DIR.rglob("*.ttf")
         if path.is_file() and not path.name.lower().startswith("readme")
     ) if FONT_DIR.exists() else []
+    bundled.sort(key=lambda path: (
+        0 if path.name.lower() == "bevietnampro-medium.ttf" else
+        1 if "comic" in path.name.lower() else
+        2 if "bevietnampro" in path.name.lower() else
+        3,
+        path.name.lower(),
+    ))
     system_fonts = (
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/DejaVuSans.ttf"),
+        Path("C:/Windows/Fonts/DejaVuSans.ttf"),
         Path("C:/Windows/Fonts/arial.ttf"),
         Path("C:/Windows/Fonts/tahoma.ttf"),
         Path("C:/Windows/Fonts/segoeui.ttf"),
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
         Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
         Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),
         Path("/usr/share/fonts/truetype/freefont/FreeSans.ttf"),
         Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
         Path("/Library/Fonts/Arial.ttf"),
     )
-    for candidate in [*bundled, *system_fonts]:
+    candidates = bundled or system_fonts
+    for candidate in candidates:
         if not candidate.is_file():
             continue
         try:
@@ -240,8 +251,13 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image,
         for color in target_colors
     ]
     background_distance = np.linalg.norm(text_region - np.asarray(bg_color, dtype=np.int16), axis=2)
-    color_match = np.minimum.reduce(color_distances) <= 75
+    color_match = np.minimum.reduce(color_distances) <= 90
     text_mask = (color_match & (background_distance >= 35)).astype(np.uint8)
+    background_pixels = text_region[background_distance < 35]
+    uniform_background = (
+        len(background_pixels) > 0
+        and float(np.mean(np.std(background_pixels.astype(np.float32), axis=0))) < 8
+    )
     local_polygon = None
     if polygon:
         local_polygon = [(x - x1, y - y1) for x, y in polygon]
@@ -252,7 +268,7 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image,
 
     kernel_size = max(3, min(7, (min(y2 - y1, x2 - x1) // 12) | 1))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
-    text_mask = cv2.dilate(text_mask, kernel, iterations=1)
+    text_mask = cv2.dilate(text_mask, kernel, iterations=2 if uniform_background else 1)
     if local_polygon:
         text_mask = cv2.bitwise_and(text_mask, bubble_mask)
     inpaint_radius = max(2, min(5, min(y2 - y1, x2 - x1) // 12))
@@ -276,6 +292,44 @@ def _bubble_mask(size: tuple[int, int], polygon: list[tuple[int, int]]) -> Image
     mask = Image.new("L", size, 0)
     ImageDraw.Draw(mask).polygon(polygon, fill=255)
     return mask
+
+
+def _normalize_translated_text(text: str) -> str:
+    text = re.sub(r"\s+", " ", text.strip())
+    text = re.sub(r"(?:\.{2,}|…+)(?:\s*[,，、.]*)", "...", text)
+    text = re.sub(r"\s+([,，。.!?！？])", r"\1", text)
+    text = re.sub(r"([,，。!?！？])(?=\S)", r"\1 ", text)
+    return text.strip()
+
+
+def _inset_polygon(
+    polygon: list[tuple[int, int]],
+    fraction: float,
+) -> list[tuple[int, int]]:
+    center_x = sum(point[0] for point in polygon) / len(polygon)
+    center_y = sum(point[1] for point in polygon) / len(polygon)
+    scale = 1 - fraction
+    return [
+        (
+            round(center_x + (x - center_x) * scale),
+            round(center_y + (y - center_y) * scale),
+        )
+        for x, y in polygon
+    ]
+
+
+def _polygon_has_tapered_ends(polygon: list[tuple[int, int]]) -> bool:
+    x1, y1, x2, y2 = _polygon_bounds(polygon)
+    width, height = x2 - x1, y2 - y1
+    if len(polygon) < 8 or width < 2 or height < 2:
+        return False
+    local_polygon = [(x - x1, y - y1) for x, y in polygon]
+    mask = np.asarray(_bubble_mask((width, height), local_polygon))
+    top_row = mask[min(height - 1, round(height * 0.12))]
+    bottom_row = mask[min(height - 1, round(height * 0.88))]
+    top_width = np.count_nonzero(top_row)
+    bottom_width = np.count_nonzero(bottom_row)
+    return min(top_width, bottom_width) < width * 0.85
 
 
 def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_width: int) -> list[str]:
@@ -315,7 +369,7 @@ def _layout_text(
     if safe_bounds is None:
         safe_bounds = source_bounds
     polygon = _pixel_polygon(bubble.get("placement_polygon_2d", []), width, height)
-    text = str(bubble.get("translated_text", "")).strip()
+    text = _normalize_translated_text(str(bubble.get("translated_text", "")))
     color = _parse_rgb(bubble.get("text_color_hex", ""))
     if not text:
         return None, "empty_text"
@@ -375,10 +429,25 @@ def _layout_text(
     y2 = y1 + safe_height
     bounds = (x1, y1, x2, y2)
 
-    inset_x, inset_y = max(2, (x2 - x1) // 20), max(2, (y2 - y1) // 20)
-    max_width = max(1, x2 - x1 - 2 * inset_x)
-    max_height = max(1, y2 - y1 - 2 * inset_y)
+    inset_x = max(2, round((x2 - x1) * 0.11))
+    inset_y = max(2, round((y2 - y1) * 0.11))
+    text_bounds = (x1 + inset_x, y1 + inset_y, x2 - inset_x, y2 - inset_y)
+    inset_polygon = _inset_polygon(polygon, 0.11)
+    inset_polygon_box = _polygon_bounds(inset_polygon)
+    text_bounds = (
+        max(text_bounds[0], inset_polygon_box[0]),
+        max(text_bounds[1], inset_polygon_box[1]),
+        min(text_bounds[2], inset_polygon_box[2]),
+        min(text_bounds[3], inset_polygon_box[3]),
+    )
+    if text_bounds[2] <= text_bounds[0] or text_bounds[3] <= text_bounds[1]:
+        return None, "invalid_geometry: no inner text area"
+    bounds = text_bounds
+    max_width = max(1, bounds[2] - bounds[0])
+    max_height = max(1, bounds[3] - bounds[1])
     font_size_cap = min(38, max(9, round(width * 0.03)))
+    if _polygon_has_tapered_ends(polygon):
+        font_size_cap = max(9, font_size_cap - 1)
     for size in range(max(9, min(font_size_cap, max_height)), 0, -1):
         try:
             font = ImageFont.truetype(font_path, size)
@@ -390,7 +459,7 @@ def _layout_text(
         if line_height * len(lines) <= max_height and all(
             metrics.textlength(line, font=font) <= max_width for line in lines
         ):
-            return TextLayout(bounds, polygon, font, lines, line_height, color), "ready"
+            return TextLayout(bounds, inset_polygon, font, lines, line_height, color), "ready"
     return None, "font_does_not_fit"
 
 

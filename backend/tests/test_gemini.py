@@ -47,6 +47,9 @@ class GeminiRetryTests(unittest.TestCase):
         self.assertIn("image_width", prompt)
         self.assertIn("đối chiếu trực quan", prompt)
         self.assertIn("không được lấn sang mặt nhân vật", prompt)
+        self.assertIn("xuyên suốt cả chương theo Glossary", prompt)
+        self.assertIn("Glossary là ưu tiên cao nhất", prompt)
+        self.assertIn("“Tới”, “Tôi”, “Rồi”", prompt)
         self.assertIn("completed using model", "\n".join(captured.output))
         enabled_context = models.requests[0]["contents"][1]
         self.assertIn("Ngôn ngữ nguồn: Japanese", enabled_context)
