@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import logging
+import uuid
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
@@ -89,6 +90,12 @@ async def translate(request: TranslateRequest):
         image_bytes, mime_type = await fetch_image(request.image_url, request.referer)
         if len(image_bytes) > MAX_IMAGE_BYTES:
             raise ValueError("Ảnh vượt quá giới hạn 20 MB")
+        logger.info(
+            "Fetched source image: host=%s mime=%s bytes=%d",
+            urlparse(request.image_url).hostname,
+            mime_type,
+            len(image_bytes),
+        )
         analysis = await asyncio.to_thread(
             analyze_page,
             image_bytes,
@@ -97,19 +104,50 @@ async def translate(request: TranslateRequest):
             request.translate_sfx,
             request.glossary,
         )
+        detected_bubbles = analysis.get("bubbles", [])
+        if not isinstance(detected_bubbles, list):
+            raise ValueError("Gemini response does not contain a bubbles list")
+        logger.info("Gemini returned %d bubbles", len(detected_bubbles))
         bubbles = [
-            bubble for bubble in analysis.get("bubbles", [])
+            bubble for bubble in detected_bubbles
             if (request.translate_sfx or not bubble.get("is_sfx"))
             and str(bubble.get("original_text", "")).strip()
             and str(bubble.get("translated_text", "")).strip()
         ]
-        rendered = await asyncio.to_thread(render_translated_image, image_bytes, bubbles)
+        logger.info(
+            "Bubbles retained for rendering: %d of %d",
+            len(bubbles),
+            len(detected_bubbles),
+        )
+        rendered, render_stats = await asyncio.to_thread(
+            render_translated_image,
+            image_bytes,
+            bubbles,
+        )
+        if render_stats.drawn_bubbles == 0:
+            raise ValueError(
+                "No translated text was rendered. Check the renderer stats for invalid "
+                "geometry, source-text colors, or a missing font."
+            )
+        if not rendered.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Image renderer did not produce a valid PNG")
+        logger.info(
+            "Translation complete: detected=%d rendered=%d inpainted=%d png_bytes=%d",
+            render_stats.detected_bubbles,
+            render_stats.drawn_bubbles,
+            render_stats.inpainted_bubbles,
+            len(rendered),
+        )
     except Exception as exc:
         logger.exception("Page translation failed")
         raise HTTPException(status_code=502, detail=f"Không thể dịch trang truyện: {exc}") from exc
 
     return {
         "bubbles": bubbles,
+        "detected_bubble_count": render_stats.detected_bubbles,
+        "rendered_bubble_count": render_stats.drawn_bubbles,
+        "inpainted_bubble_count": render_stats.inpainted_bubbles,
+        "render_id": uuid.uuid4().hex,
         "image_base64": base64.b64encode(rendered).decode("ascii"),
         "mime_type": "image/png",
     }

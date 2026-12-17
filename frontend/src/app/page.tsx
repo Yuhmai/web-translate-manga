@@ -20,7 +20,29 @@ type Bubble = {
   source_text_color_hex: string;
   source_outline_color_hex: string;
 };
-type PageResult = { bubbles: Bubble[]; image_base64: string; mime_type: string };
+type PageResult = {
+  bubbles: Bubble[];
+  image_base64: string;
+  mime_type: string;
+  rendered_bubble_count: number;
+  render_id: string;
+};
+
+function isPageResult(value: unknown): value is PageResult {
+  if (!value || typeof value !== "object") return false;
+  const result = value as Record<string, unknown>;
+  return (
+    Array.isArray(result.bubbles) &&
+    typeof result.image_base64 === "string" &&
+    result.image_base64.length > 0 &&
+    typeof result.mime_type === "string" &&
+    result.mime_type === "image/png" &&
+    typeof result.rendered_bubble_count === "number" &&
+    result.rendered_bubble_count > 0 &&
+    typeof result.render_id === "string" &&
+    result.render_id.length > 0
+  );
+}
 
 export default function Home() {
   const [chapterUrl, setChapterUrl] = useState("");
@@ -86,6 +108,9 @@ export default function Home() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Dịch trang thất bại.");
+      if (!isPageResult(data)) {
+        throw new Error("Backend không trả về ảnh đã dàn chữ. Vui lòng thử lại.");
+      }
       setResults((previous) => ({ ...previous, [page.index]: data }));
       setShowOriginal(false);
       return true;
@@ -163,11 +188,11 @@ export default function Home() {
                 </div>
               </div>
               <div className="flex min-h-[420px] justify-center bg-[#eeece7] p-4 sm:p-8">
-                {imageSrc ? <img src={imageSrc} alt={`Trang ${activePage + 1}`} className="h-auto max-h-[78vh] w-auto max-w-full object-contain shadow-xl" /> : <div className="grid place-items-center text-sm text-black/40">Đang tải ảnh...</div>}
+                {imageSrc ? <img key={translated && !showOriginal ? translated.render_id : currentPage.image_url} src={imageSrc} alt={`Trang ${activePage + 1}`} className="h-auto max-h-[78vh] w-auto max-w-full object-contain shadow-xl" /> : <div className="grid place-items-center text-sm text-black/40">Đang tải ảnh...</div>}
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-5">
                 <div className="flex items-center gap-2 text-xs text-black/50">
-                  {translated ? <><Check size={15} className="text-emerald-600" /> {translated.bubbles.length} vùng chữ</> : "Trang chưa được dịch"}
+                  {translated ? <><Check size={15} className="text-emerald-600" /> Đã dàn chữ {translated.rendered_bubble_count} vùng</> : "Trang chưa được dịch"}
                 </div>
                 <button disabled={busy || Boolean(translated && !showOriginal)} onClick={() => currentPage && translatePage(currentPage)} className="flex h-10 items-center gap-2 rounded-lg bg-accent px-4 text-sm font-bold text-white hover:bg-[#d9573c] disabled:cursor-not-allowed disabled:opacity-50">
                   {busy ? <LoaderCircle size={16} className="animate-spin" /> : <Sparkles size={15} />}

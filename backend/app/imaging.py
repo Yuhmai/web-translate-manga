@@ -1,5 +1,7 @@
 import io
+import logging
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -8,9 +10,31 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from app.config import FONT_DIR
 
+logger = logging.getLogger(__name__)
 COLOR_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
-SUPPORTED_BUBBLE_SHAPES = {"ellipse", "rounded_rectangle", "rectangle"}
 _FONT_PATH: str | None = None
+
+
+@dataclass(frozen=True)
+class RenderStats:
+    detected_bubbles: int
+    inpainted_bubbles: int
+    drawn_bubbles: int
+    skipped_geometry: int
+    skipped_colors: int
+    skipped_ink_masks: int
+    skipped_font_fit: int
+    font_path: str | None
+
+
+@dataclass(frozen=True)
+class TextLayout:
+    bounds: tuple[int, int, int, int]
+    polygon: list[tuple[int, int]]
+    font: ImageFont.ImageFont
+    lines: list[str]
+    line_height: int
+    color: tuple[int, int, int]
 
 
 def _font_path() -> str | None:
@@ -33,12 +57,6 @@ def _font_path() -> str | None:
         if candidate.is_file():
             return str(candidate)
     return None
-
-
-def _rgb(value: str, fallback: tuple[int, int, int]) -> tuple[int, int, int]:
-    if not COLOR_PATTERN.fullmatch(value or ""):
-        return fallback
-    return tuple(int(value[index:index + 2], 16) for index in (1, 3, 5))
 
 
 def _parse_rgb(value: str) -> tuple[int, int, int] | None:
@@ -93,7 +111,7 @@ def _box_fits_polygon(
     )
 
 
-def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
+def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image, str]:
     width, height = image.size
     text_bounds = _pixel_box(bubble.get("box_2d", []), width, height)
     safe_bounds = _pixel_box(bubble.get("placement_box_2d", []), width, height)
@@ -106,11 +124,14 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
         or safe_bounds is None
         or polygon is None
         or not _box_fits_polygon(safe_bounds, polygon)
-        or text_color is None
+    ):
+        return image, "invalid_geometry"
+    if (
+        text_color is None
         or bg_color is None
         or np.linalg.norm(np.subtract(text_color, bg_color)) < 40
     ):
-        return image
+        return image, "invalid_colors"
 
     x1, y1, x2, y2 = text_bounds
     padding_x, padding_y = max(1, (x2 - x1) // 10), max(1, (y2 - y1) // 10)
@@ -129,7 +150,7 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
     color_match = np.minimum.reduce(color_distances) <= 75
     text_mask = (color_match & (background_distance >= 35)).astype(np.uint8)
     if not np.any(text_mask):
-        return image
+        return image, "no_ink_detected"
 
     kernel_size = max(3, min(7, (min(y2 - y1, x2 - x1) // 12) | 1))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
@@ -146,12 +167,12 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
     bubble_mask = np.asarray(_bubble_mask((roi_width, roi_height), local_polygon))
     local_mask = cv2.bitwise_and(local_mask, bubble_mask)
     if not np.any(local_mask):
-        return image
+        return image, "empty_ink_mask"
 
     local_source = source[top:bottom, left:right]
     cleaned = cv2.inpaint(local_source, local_mask, inpaint_radius, cv2.INPAINT_TELEA)
     image.paste(Image.fromarray(cleaned), roi_bounds)
-    return image
+    return image, "inpainted"
 
 
 def _bubble_mask(size: tuple[int, int], polygon: list[tuple[int, int]]) -> Image.Image:
@@ -191,49 +212,138 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, 
     return lines
 
 
-def render_translated_image(image_bytes: bytes, bubbles: list[dict]) -> bytes:
+def _layout_text(
+    bubble: dict,
+    image_size: tuple[int, int],
+    font_path: str,
+    metrics: ImageDraw.ImageDraw,
+) -> tuple[TextLayout | None, str]:
+    width, height = image_size
+    bounds = _pixel_box(bubble.get("placement_box_2d", []), width, height)
+    polygon = _pixel_polygon(bubble.get("placement_polygon_2d", []), width, height)
+    text = str(bubble.get("translated_text", "")).strip()
+    color = _parse_rgb(bubble.get("text_color_hex", ""))
+    if not text:
+        return None, "empty_text"
+    if bounds is None or polygon is None or not _box_fits_polygon(bounds, polygon):
+        return None, "invalid_geometry"
+    if color is None:
+        return None, "invalid_colors"
+
+    x1, y1, x2, y2 = bounds
+    inset_x, inset_y = max(2, (x2 - x1) // 20), max(2, (y2 - y1) // 20)
+    max_width = max(1, x2 - x1 - 2 * inset_x)
+    max_height = max(1, y2 - y1 - 2 * inset_y)
+    for size in range(max(9, min(38, max_height)), 0, -1):
+        try:
+            font = ImageFont.truetype(font_path, size)
+        except OSError as exc:
+            raise RuntimeError(f"Could not load Vietnamese TTF font: {font_path}") from exc
+        lines = _wrap_text(metrics, text, font, max_width)
+        bbox = metrics.textbbox((0, 0), "Ag", font=font)
+        line_height = max(1, bbox[3] - bbox[1])
+        if line_height * len(lines) <= max_height and all(
+            metrics.textlength(line, font=font) <= max_width for line in lines
+        ):
+            return TextLayout(bounds, polygon, font, lines, line_height, color), "ready"
+    return None, "font_does_not_fit"
+
+
+def render_translated_image(
+    image_bytes: bytes,
+    bubbles: list[dict],
+) -> tuple[bytes, RenderStats]:
     output = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     width, height = output.size
-    for bubble in bubbles:
-        output = _erase_original_text(output, bubble)
-
     font_path = _font_path()
-    for bubble in bubbles:
-        text = str(bubble.get("translated_text", "")).strip()
-        if not text:
-            continue
-        bounds = _pixel_box(bubble.get("placement_box_2d", []), width, height)
-        polygon = _pixel_polygon(bubble.get("placement_polygon_2d", []), width, height)
-        if bounds is None or polygon is None or not _box_fits_polygon(bounds, polygon):
-            continue
-        x1, y1, x2, y2 = bounds
-        inset_x, inset_y = max(2, (x2 - x1) // 20), max(2, (y2 - y1) // 20)
-        max_width, max_height = max(1, x2 - x1 - 2 * inset_x), max(1, y2 - y1 - 2 * inset_y)
+    if bubbles and (font_path is None or not Path(font_path).is_file()):
+        raise FileNotFoundError(
+            "No Vietnamese .ttf font found; add a font to backend/fonts or install a system font"
+        )
+    if font_path:
+        logger.info("Using typesetting font: %s", font_path)
+
+    metrics = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    layouts: dict[int, TextLayout] = {}
+    skipped_geometry = 0
+    skipped_colors = 0
+    skipped_font_fit = 0
+    for index, bubble in enumerate(bubbles):
+        if font_path is None:
+            break
+        layout, status = _layout_text(bubble, output.size, font_path, metrics)
+        if layout is not None:
+            layouts[index] = layout
+        elif status == "invalid_geometry":
+            skipped_geometry += 1
+        elif status == "invalid_colors":
+            skipped_colors += 1
+        elif status == "font_does_not_fit":
+            skipped_font_fit += 1
+
+    ready_to_draw: dict[int, TextLayout] = {}
+    inpainted_count = 0
+    skipped_ink_masks = 0
+    for index, layout in layouts.items():
+        output, status = _erase_original_text(output, bubbles[index])
+        if status == "inpainted":
+            ready_to_draw[index] = layout
+            inpainted_count += 1
+        elif status == "no_ink_detected":
+            ready_to_draw[index] = layout
+        elif status == "invalid_geometry":
+            skipped_geometry += 1
+        elif status == "invalid_colors":
+            skipped_colors += 1
+        else:
+            skipped_ink_masks += 1
+
+    for index, layout in ready_to_draw.items():
+        x1, y1, x2, y2 = layout.bounds
+        total_height = layout.line_height * len(layout.lines)
+        y = y1 + (y2 - y1 - total_height) // 2
         text_layer = Image.new("RGBA", output.size, (0, 0, 0, 0))
         draw = ImageDraw.Draw(text_layer)
-        font: ImageFont.ImageFont = ImageFont.load_default()
-        lines: list[str] = [text]
-        for size in range(max(9, min(38, max_height)), 0, -1):
-            try:
-                font = ImageFont.truetype(font_path, size) if font_path else ImageFont.load_default()
-            except OSError:
-                font = ImageFont.load_default()
-            lines = _wrap_text(draw, text, font, max_width)
-            line_height = max(1, draw.textbbox((0, 0), "Ag", font=font)[3] - draw.textbbox((0, 0), "Ag", font=font)[1])
-            if line_height * len(lines) <= max_height and all(draw.textlength(line, font=font) <= max_width for line in lines):
-                break
-
-        color = _rgb(bubble.get("text_color_hex", ""), (0, 0, 0))
-        line_height = max(1, draw.textbbox((0, 0), "Ag", font=font)[3] - draw.textbbox((0, 0), "Ag", font=font)[1])
-        total_height = line_height * len(lines)
-        y = y1 + (y2 - y1 - total_height) // 2
-        for line in lines:
-            line_width = draw.textlength(line, font=font)
-            draw.text((x1 + (x2 - x1 - line_width) / 2, y), line, font=font, fill=color)
-            y += line_height
-        text_layer.putalpha(ImageChops.multiply(text_layer.getchannel("A"), _bubble_mask(output.size, polygon)))
+        for line in layout.lines:
+            line_width = draw.textlength(line, font=layout.font)
+            draw.text(
+                (x1 + (x2 - x1 - line_width) / 2, y),
+                line,
+                font=layout.font,
+                fill=layout.color,
+            )
+            y += layout.line_height
+        text_layer.putalpha(
+            ImageChops.multiply(
+                text_layer.getchannel("A"),
+                _bubble_mask(output.size, layout.polygon),
+            )
+        )
         output = Image.alpha_composite(output.convert("RGBA"), text_layer).convert("RGB")
 
     result = io.BytesIO()
     output.save(result, format="PNG")
-    return result.getvalue()
+    stats = RenderStats(
+        detected_bubbles=len(bubbles),
+        inpainted_bubbles=inpainted_count,
+        drawn_bubbles=len(ready_to_draw),
+        skipped_geometry=skipped_geometry,
+        skipped_colors=skipped_colors,
+        skipped_ink_masks=skipped_ink_masks,
+        skipped_font_fit=skipped_font_fit,
+        font_path=font_path,
+    )
+    logger.info(
+        "Rendered image %dx%d: detected=%d inpainted=%d drawn=%d skipped_geometry=%d "
+        "skipped_colors=%d skipped_ink_masks=%d skipped_font_fit=%d",
+        width,
+        height,
+        stats.detected_bubbles,
+        stats.inpainted_bubbles,
+        stats.drawn_bubbles,
+        stats.skipped_geometry,
+        stats.skipped_colors,
+        stats.skipped_ink_masks,
+        stats.skipped_font_fit,
+    )
+    return result.getvalue(), stats

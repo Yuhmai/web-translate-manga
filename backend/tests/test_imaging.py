@@ -36,7 +36,7 @@ class ImageRenderingTests(unittest.TestCase):
         draw.text((25, 40), "OLD", fill="#000000")
         base.save(source, format="PNG")
 
-        result = render_translated_image(
+        result, stats = render_translated_image(
             source.getvalue(),
             [{
                 "box_2d": [390, 140, 620, 370],
@@ -57,6 +57,8 @@ class ImageRenderingTests(unittest.TestCase):
             self.assertEqual(rendered.getpixel((60, 30)), (165, 165, 165))
             restored_pixel = rendered.getpixel((30, 45))
             self.assertLessEqual(max(abs(channel - 157) for channel in restored_pixel), 2)
+        self.assertEqual(stats.inpainted_bubbles, 1)
+        self.assertEqual(stats.drawn_bubbles, 1)
 
     def test_renders_sfx_when_passed_for_translation(self):
         source = io.BytesIO()
@@ -64,7 +66,7 @@ class ImageRenderingTests(unittest.TestCase):
         source_image = io.BytesIO()
         original.save(source_image, format="PNG")
 
-        result = render_translated_image(
+        result, stats = render_translated_image(
             source_image.getvalue(),
             [{
                 "box_2d": [400, 400, 600, 600],
@@ -81,6 +83,7 @@ class ImageRenderingTests(unittest.TestCase):
 
         with Image.open(io.BytesIO(result)) as rendered:
             self.assertNotEqual(rendered.tobytes(), original.tobytes())
+        self.assertEqual(stats.drawn_bubbles, 1)
 
     def test_removes_colored_ink_when_model_reports_text_outline_color(self):
         source = io.BytesIO()
@@ -89,7 +92,7 @@ class ImageRenderingTests(unittest.TestCase):
         ImageDraw.Draw(base).rectangle((68, 49, 72, 53), fill="#583030")
         base.save(source, format="PNG")
 
-        result = render_translated_image(
+        result, stats = render_translated_image(
             source.getvalue(),
             [{
                 "box_2d": [390, 140, 620, 500],
@@ -107,12 +110,13 @@ class ImageRenderingTests(unittest.TestCase):
             pixel = rendered.getpixel((30, 45))
             self.assertLess(max(abs(channel - 48) for channel in pixel), 30)
             self.assertEqual(rendered.getpixel((70, 51)), (88, 48, 48))
+        self.assertEqual(stats.drawn_bubbles, 1)
 
     def test_keeps_long_translation_inside_ellipse_mask(self):
         source = io.BytesIO()
         Image.new("RGB", (120, 80), "#b0b0b0").save(source, format="PNG")
 
-        result = render_translated_image(
+        result, stats = render_translated_image(
             source.getvalue(),
             [{
                 "box_2d": [400, 400, 600, 600],
@@ -137,6 +141,7 @@ class ImageRenderingTests(unittest.TestCase):
                 for x in range(120):
                     if not expected_mask.getpixel((x, y)):
                         self.assertEqual(rendered.getpixel((x, y)), (176, 176, 176))
+        self.assertEqual(stats.drawn_bubbles, 1)
 
     def test_skips_translation_when_safe_box_is_outside_bubble_polygon(self):
         source = io.BytesIO()
@@ -144,7 +149,7 @@ class ImageRenderingTests(unittest.TestCase):
         ImageDraw.Draw(original).text((50, 35), "OLD", fill="#000000")
         original.save(source, format="PNG")
 
-        result = render_translated_image(
+        result, stats = render_translated_image(
             source.getvalue(),
             [{
                 "box_2d": [100, 100, 900, 900],
@@ -160,6 +165,7 @@ class ImageRenderingTests(unittest.TestCase):
 
         with Image.open(io.BytesIO(result)) as rendered:
             self.assertEqual(rendered.tobytes(), original.tobytes())
+        self.assertEqual(stats.drawn_bubbles, 0)
 
 
 if __name__ == "__main__":
