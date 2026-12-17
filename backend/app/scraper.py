@@ -1,4 +1,5 @@
-from urllib.parse import urljoin
+import re
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -10,6 +11,9 @@ from app.security import validate_public_url
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+MANGADEX_CHAPTER_PATH = re.compile(
+    r"^/chapter/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/?$"
 )
 
 
@@ -40,11 +44,21 @@ async def _get_page(url: str) -> tuple[str, str]:
 def _extract_images(html: str, page_url: str) -> list[str]:
     soup = BeautifulSoup(html, "html.parser")
     candidates: list[str] = []
+    page_host = urlparse(page_url).hostname
     for image in soup.select("img"):
         for attribute in ("data-src", "data-original", "data-lazy-src", "src"):
             source = image.get(attribute)
             if source and not source.startswith(("data:", "blob:")):
-                candidates.append(urljoin(page_url, source.strip()))
+                resolved = urljoin(page_url, source.strip())
+                parsed_source = urlparse(resolved)
+                if parsed_source.path.lower().endswith(".svg"):
+                    continue
+                if (
+                    page_host in {"mangadex.org", "www.mangadex.org"}
+                    and parsed_source.path.startswith("/edge/challenge-assets/")
+                ):
+                    continue
+                candidates.append(resolved)
                 break
         srcset = image.get("data-srcset") or image.get("srcset")
         if srcset:
@@ -59,6 +73,49 @@ def _extract_images(html: str, page_url: str) -> list[str]:
         if len(unique) >= MAX_CHAPTER_IMAGES:
             break
     return unique
+
+
+def _mangadex_chapter_id(url: str) -> str | None:
+    parsed = urlparse(url)
+    if parsed.hostname not in {"mangadex.org", "www.mangadex.org"}:
+        return None
+    match = MANGADEX_CHAPTER_PATH.fullmatch(parsed.path)
+    return match.group(1) if match else None
+
+
+def _mangadex_image_urls(payload: dict) -> list[str]:
+    try:
+        base_url = payload["baseUrl"].rstrip("/")
+        chapter_hash = payload["chapter"]["hash"]
+        filenames = payload["chapter"]["data"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("MangaDex returned an invalid chapter response") from exc
+
+    parsed_base = urlparse(base_url)
+    if parsed_base.scheme != "https" or parsed_base.hostname != "uploads.mangadex.org":
+        raise ValueError("MangaDex returned an unexpected image host")
+    if not isinstance(chapter_hash, str) or not re.fullmatch(r"[a-fA-F0-9]+", chapter_hash):
+        raise ValueError("MangaDex returned an invalid chapter hash")
+    if not isinstance(filenames, list) or not all(
+        isinstance(filename, str) and filename and "/" not in filename and "\\" not in filename
+        for filename in filenames
+    ):
+        raise ValueError("MangaDex returned an invalid page list")
+
+    return [
+        f"{base_url}/data/{chapter_hash}/{quote(filename, safe='')}"
+        for filename in filenames[:MAX_CHAPTER_IMAGES]
+    ]
+
+
+async def _mangadex_images(chapter_id: str) -> list[str]:
+    endpoint = f"https://api.mangadex.org/at-home/server/{chapter_id}"
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+        response = await client.get(endpoint, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+    return _mangadex_image_urls(payload)
 
 
 async def _playwright_images(url: str) -> list[str]:
@@ -94,6 +151,10 @@ async def _playwright_images(url: str) -> list[str]:
 
 
 async def extract_chapter_images(url: str) -> list[str]:
+    chapter_id = _mangadex_chapter_id(url)
+    if chapter_id:
+        return [validate_public_url(image) for image in await _mangadex_images(chapter_id)]
+
     try:
         html, final_url = await _get_page(url)
         images = _extract_images(html, final_url)

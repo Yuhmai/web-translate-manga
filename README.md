@@ -21,7 +21,7 @@ pip install -r backend\requirements.txt
 Copy-Item backend\.env.example backend\.env
 ```
 
-Mo `backend\.env`, dien `GEMINI_API_KEY`. `GEMINI_MODEL` mac dinh la `gemini-3.5-flash-lite` va co the thay doi trong file env. Font TTF tieng Viet (vi du Be Vietnam Pro) co the dat trong `backend\fonts\`; neu khong co, backend thu dung font he thong.
+Mo `backend\.env`, dien `GEMINI_API_KEY`. `GEMINI_MODEL` mac dinh la `gemini-3.5-flash-lite` va co the thay doi trong file env. `FRONTEND_ORIGIN` mac dinh la domain Render cua frontend nay; khi chay local, dat no thanh `http://localhost:3000`. Font TTF tieng Viet (vi du Be Vietnam Pro) co the dat trong `backend\fonts\`; neu khong co, backend thu dung font he thong.
 
 ```powershell
 uvicorn app.main:app --app-dir backend --reload --port 8000
@@ -39,7 +39,7 @@ API docs: `http://localhost:8000/docs`.
 
 Repo co `render.yaml` de tao hai web service: Next.js frontend va FastAPI backend. Trong Render, chon **New > Blueprint**, ket noi repo GitHub va tao services tu Blueprint. Cac bien `GEMINI_API_KEY`, `FRONTEND_ORIGIN` va `NEXT_PUBLIC_API_URL` duoc de trong de nhap trong Render, khong luu khoa Gemini trong Git.
 
-Sau khi Render cap URL cho hai service:
+Blueprint mac dinh URL frontend/API theo ten service ben duoi. Neu Render cap URL khac, cap nhat cac bien moi truong tuong ung:
 
 - Dat `NEXT_PUBLIC_API_URL` tren frontend bang URL backend, vi du `https://web-translate-manga-api.onrender.com`.
 - Dat `FRONTEND_ORIGIN` tren backend bang URL frontend, vi du `https://web-translate-manga.onrender.com`.
@@ -61,6 +61,6 @@ Copy-Item .env.local.example .env.local
 npm run dev
 ```
 
-Mo `http://localhost:3000`, dan URL chuong va tai chuong. Dung nut tung trang de dich rieng, hoac dich cac trang chua xu ly trong chuong. `NEXT_PUBLIC_API_URL` mac dinh la `http://localhost:8000`; CORS backend co the cau hinh bang `FRONTEND_ORIGIN`.
+Mo `http://localhost:3000`, dan URL chuong va tai chuong. Dung nut tung trang de dich rieng, hoac dich cac trang chua xu ly trong chuong. File `.env.local.example` dat `NEXT_PUBLIC_API_URL` thanh `http://localhost:8000`; neu khong cau hinh, frontend dung API Render cua du an. CORS backend co the cau hinh bang `FRONTEND_ORIGIN`.
 
 Trang nguon co the chan scraping, yeu cau dang nhap, hoac render bang canvas/DRM. Ung dung khong vuot qua co che truy cap; ban dich AI va xoa chu tu dong co the can hieu dinh.

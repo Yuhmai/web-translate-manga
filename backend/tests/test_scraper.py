@@ -1,6 +1,10 @@
 import unittest
 
-from app.scraper import _extract_images
+from app.scraper import (
+    _extract_images,
+    _mangadex_chapter_id,
+    _mangadex_image_urls,
+)
 
 
 class ChapterImageExtractionTests(unittest.TestCase):
@@ -28,6 +32,53 @@ class ChapterImageExtractionTests(unittest.TestCase):
             _extract_images(html, "https://manga.example/chapter/4"),
             ["https://manga.example/p/1.webp"],
         )
+
+    def test_ignores_mangadex_challenge_assets(self):
+        html = """
+        <img src="/edge/challenge-assets/favicon.svg">
+        <img src="/pages/1.jpg">
+        """
+
+        self.assertEqual(
+            _extract_images(html, "https://mangadex.org/chapter/abc"),
+            ["https://mangadex.org/pages/1.jpg"],
+        )
+
+    def test_extracts_mangadex_chapter_id_only_from_chapter_urls(self):
+        chapter_id = "fb8d7dea-a5b6-42c2-9939-c922aa8e674a"
+
+        self.assertEqual(
+            _mangadex_chapter_id(f"https://mangadex.org/chapter/{chapter_id}"),
+            chapter_id,
+        )
+        self.assertIsNone(_mangadex_chapter_id("https://mangadex.org/title/abc"))
+        self.assertIsNone(_mangadex_chapter_id(f"https://evil.example/chapter/{chapter_id}"))
+
+    def test_builds_mangadex_page_urls_from_at_home_response(self):
+        payload = {
+            "baseUrl": "https://uploads.mangadex.org",
+            "chapter": {
+                "hash": "0123456789abcdef",
+                "data": ["page-1.jpg", "page 2.webp"],
+            },
+        }
+
+        self.assertEqual(
+            _mangadex_image_urls(payload),
+            [
+                "https://uploads.mangadex.org/data/0123456789abcdef/page-1.jpg",
+                "https://uploads.mangadex.org/data/0123456789abcdef/page%202.webp",
+            ],
+        )
+
+    def test_rejects_untrusted_mangadex_image_host(self):
+        payload = {
+            "baseUrl": "https://127.0.0.1",
+            "chapter": {"hash": "0123456789abcdef", "data": ["page.jpg"]},
+        }
+
+        with self.assertRaises(ValueError):
+            _mangadex_image_urls(payload)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ services:
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
       - key: FRONTEND_ORIGIN
-        sync: false
+        value: https://web-translate-manga.onrender.com
 
   - type: web
     name: web-translate-manga
@@ -28,4 +28,4 @@ services:
       - key: NODE_VERSION
         value: 22.14.0
       - key: NEXT_PUBLIC_API_URL
-        sync: false
+        value: https://web-translate-manga-api.onrender.com

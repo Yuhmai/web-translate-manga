@@ -3,7 +3,7 @@
 import { FormEvent, useMemo, useState } from "react";
 import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, Languages, LoaderCircle, Sparkles } from "lucide-react";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "https://web-translate-manga-api.onrender.com";
 
 type PageItem = { index: number; image_url: string };
 type Bubble = {
