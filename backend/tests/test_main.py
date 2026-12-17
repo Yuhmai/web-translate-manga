@@ -59,6 +59,7 @@ class TranslationEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["mime_type"], "image/png")
         self.assertEqual(response["detected_bubble_count"], 1)
         self.assertEqual(response["rendered_bubble_count"], 1)
+        self.assertEqual(response["closed_bubble_fill_count"], 0)
         self.assertTrue(response["render_id"])
         self.assertEqual(base64.b64decode(response["image_base64"]), png_bytes())
 

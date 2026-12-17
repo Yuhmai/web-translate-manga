@@ -30,6 +30,7 @@ class RenderStats:
     inpaint_errors: int = 0
     draw_errors: int = 0
     layout_errors: int = 0
+    closed_bubble_fills: int = 0
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,21 @@ class TextLayout:
     lines: list[str]
     line_height: int
     color: tuple[int, int, int]
+    line_centers: list[float] | None = None
+    clip_mask: Image.Image | None = None
+    line_top: int | None = None
+
+
+@dataclass(frozen=True)
+class ClosedBubbleInterior:
+    bounds: tuple[int, int, int, int]
+    fill_mask: np.ndarray
+    text_mask: np.ndarray
+    background_color: tuple[int, int, int]
+    center_x: float
+    center_y: float
+    area: int
+    area_ratio: float
 
 
 def _coordinate_mode(values: list[float]) -> str:
@@ -160,6 +176,124 @@ def _pixel_polygon(polygon: list, width: int, height: int) -> list[tuple[int, in
     return points
 
 
+def _detect_closed_bubble_interior(
+    image: Image.Image,
+    bubble: dict,
+) -> ClosedBubbleInterior | None:
+    width, height = image.size
+    source_box = _pixel_box(bubble.get("box_2d", []), width, height)
+    if source_box is None:
+        return None
+
+    background = _parse_rgb(bubble.get("bg_color_hex", ""))
+    if background is None:
+        return None
+    if min(background) > 235:
+        is_white = True
+        background_threshold = 235
+        border_threshold = 120
+    elif max(background) < 30:
+        is_white = False
+        background_threshold = 30
+        border_threshold = 200
+    else:
+        return None
+
+    gray = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2GRAY)
+    bx1, by1, bx2, by2 = source_box
+    box_width, box_height = bx2 - bx1, by2 - by1
+    center_x, center_y = (bx1 + bx2) / 2, (by1 + by2) / 2
+    patch_radius = max(4, min(12, round(min(box_width, box_height) * 0.08)))
+    patch_x1, patch_x2 = max(0, int(center_x) - patch_radius), min(width, int(center_x) + patch_radius + 1)
+    patch_y1, patch_y2 = max(0, int(center_y) - patch_radius), min(height, int(center_y) + patch_radius + 1)
+    patch = gray[patch_y1:patch_y2, patch_x1:patch_x2]
+    patch_matches = patch > background_threshold if is_white else patch < background_threshold
+    if np.count_nonzero(patch_matches) < 3:
+        return None
+
+    source_region = gray[by1:by2, bx1:bx2]
+    candidates = source_region > background_threshold if is_white else source_region < background_threshold
+    candidate_y, candidate_x = np.nonzero(candidates)
+    if len(candidate_x) == 0:
+        return None
+    distances = (candidate_x + bx1 - center_x) ** 2 + (candidate_y + by1 - center_y) ** 2
+    nearest = int(np.argmin(distances))
+    max_seed_distance = max(10, min(box_width, box_height) * 0.15)
+    if distances[nearest] > max_seed_distance**2:
+        return None
+    seed_x, seed_y = int(candidate_x[nearest] + bx1), int(candidate_y[nearest] + by1)
+
+    barrier = gray < border_threshold if is_white else gray > border_threshold
+    barrier_mask = np.where(barrier, 255, 0).astype(np.uint8)
+    seal_kernel = np.ones((3, 3), dtype=np.uint8)
+    barrier_mask = cv2.morphologyEx(barrier_mask, cv2.MORPH_CLOSE, seal_kernel)
+    barrier_mask = cv2.dilate(barrier_mask, seal_kernel, iterations=1)
+    free_mask = np.where(barrier_mask == 0, 1, 0).astype(np.uint8)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(free_mask, connectivity=8)
+    component_label = int(labels[seed_y, seed_x])
+    if component_label == 0:
+        return None
+
+    component_stats = stats[component_label]
+    component_x, component_y, component_width, component_height, _ = component_stats
+    if (
+        component_x <= 0
+        or component_y <= 0
+        or component_x + component_width >= width
+        or component_y + component_height >= height
+    ):
+        return None
+
+    component = np.where(labels == component_label, 255, 0).astype(np.uint8)
+    contours, _ = cv2.findContours(component, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    outer_contour = max(contours, key=cv2.contourArea)
+    filled = np.zeros_like(component)
+    cv2.drawContours(filled, [outer_contour], -1, 255, thickness=cv2.FILLED)
+    area = int(cv2.countNonZero(filled))
+    box_area = box_width * box_height
+    area_ratio = area / box_area if box_area else 0
+    if area_ratio < 0.4 or area_ratio > 4.0 or area >= width * height * 0.35:
+        return None
+
+    border_shrink = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    interior_mask = cv2.erode(filled, border_shrink, iterations=1)
+    interior_points = cv2.findNonZero(interior_mask)
+    if interior_points is None:
+        return None
+    x, y, region_width, region_height = cv2.boundingRect(interior_points)
+    fill_mask = interior_mask[y:y + region_height, x:x + region_width].copy()
+    distance = cv2.distanceTransform(fill_mask, cv2.DIST_L2, 5)
+    text_margin = max(3, round(min(region_width, region_height) * 0.09))
+    text_mask = np.where(distance >= text_margin, 255, 0).astype(np.uint8)
+    if cv2.countNonZero(text_mask) == 0:
+        return None
+
+    moments = cv2.moments(interior_mask, binaryImage=True)
+    if not moments["m00"]:
+        return None
+    logger.info(
+        "Closed bubble detected: box_2d_pixels=%r region_bounds=%r area=%d "
+        "area_ratio=%.2f background=%s",
+        source_box,
+        (x, y, x + region_width, y + region_height),
+        area,
+        area_ratio,
+        "#FFFFFF" if is_white else "#000000",
+    )
+    return ClosedBubbleInterior(
+        bounds=(x, y, x + region_width, y + region_height),
+        fill_mask=fill_mask,
+        text_mask=text_mask,
+        background_color=(255, 255, 255) if is_white else (0, 0, 0),
+        center_x=moments["m10"] / moments["m00"],
+        center_y=moments["m01"] / moments["m00"],
+        area=area,
+        area_ratio=area_ratio,
+    )
+
+
 def _polygon_bounds(polygon: list[tuple[int, int]]) -> tuple[int, int, int, int]:
     xs = [point[0] for point in polygon]
     ys = [point[1] for point in polygon]
@@ -219,8 +353,28 @@ def _log_bubble(
         logger.log(level, "Bubble %d %s: value=%r font_path=%r", index, status, bubble, font_path)
 
 
-def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image, str]:
+def _erase_original_text(
+    image: Image.Image,
+    bubble: dict,
+    closed_interior: ClosedBubbleInterior | None = None,
+) -> tuple[Image.Image, str]:
     width, height = image.size
+    if closed_interior is not None:
+        x1, y1, x2, y2 = closed_interior.bounds
+        pixels = np.asarray(image).copy()
+        region = pixels[y1:y2, x1:x2]
+        if region.shape[:2] != closed_interior.fill_mask.shape:
+            return image, "invalid_closed_bubble_mask"
+        region[closed_interior.fill_mask > 0] = closed_interior.background_color
+        logger.info(
+            "Filled closed speech-bubble interior: erase_bounds=%r area=%d "
+            "background=%s",
+            closed_interior.bounds,
+            closed_interior.area,
+            _hex_color(closed_interior.background_color),
+        )
+        return Image.fromarray(pixels), "filled_closed_bubble"
+
     text_bounds = _pixel_box(bubble.get("box_2d", []), width, height)
     text_color = _parse_rgb(bubble.get("source_text_color_hex", ""))
     bg_color = _parse_rgb(bubble.get("bg_color_hex", ""))
@@ -358,11 +512,118 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, 
     return lines
 
 
+def _layout_closed_bubble_text(
+    text: str,
+    color: tuple[int, int, int],
+    interior: ClosedBubbleInterior,
+    image_size: tuple[int, int],
+    font_path: str,
+    metrics: ImageDraw.ImageDraw,
+) -> tuple[TextLayout | None, str]:
+    image_width, image_height = image_size
+    x1, y1, x2, y2 = interior.bounds
+    text_points = cv2.findNonZero(interior.text_mask)
+    if text_points is None:
+        return None, "invalid_geometry: empty closed-bubble text mask"
+    local_x, local_y, safe_width, safe_height = cv2.boundingRect(text_points)
+    text_box = (x1 + local_x, y1 + local_y, x1 + local_x + safe_width, y1 + local_y + safe_height)
+    words = text.split()
+    if not words:
+        return None, "empty_text"
+
+    contours, _ = cv2.findContours(interior.text_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None, "invalid_geometry: closed-bubble mask has no contour"
+    contour = max(contours, key=cv2.contourArea)
+    polygon = [
+        (int(point[0][0]) + x1, int(point[0][1]) + y1)
+        for point in contour
+    ]
+    clip_mask = Image.new("L", image_size, 0)
+    clip_mask.paste(Image.fromarray(interior.text_mask), (x1, y1))
+
+    font_size_cap = min(38, max(9, round(image_width * 0.03)))
+    for size in range(min(font_size_cap, safe_height), 0, -1):
+        try:
+            font = ImageFont.truetype(font_path, size)
+        except OSError as exc:
+            raise RuntimeError(f"Could not load Vietnamese TTF font: {font_path}") from exc
+        bbox = metrics.textbbox((0, 0), "Ag", font=font)
+        line_height = max(1, bbox[3] - bbox[1])
+        max_lines = safe_height // line_height
+        if max_lines < 1:
+            continue
+
+        for line_count in range(1, max_lines + 1):
+            total_height = line_count * line_height
+            top = max(
+                text_box[1],
+                min(text_box[3] - total_height, round(interior.center_y - total_height / 2)),
+            )
+            bands: list[tuple[int, float]] = []
+            for line_index in range(line_count):
+                line_top = top + line_index * line_height
+                row_start = max(0, math.floor(line_top - y1))
+                row_end = min(interior.text_mask.shape[0], math.ceil(line_top + line_height - y1))
+                intervals = []
+                for row in interior.text_mask[row_start:row_end]:
+                    visible = np.flatnonzero(row)
+                    if len(visible) == 0:
+                        intervals = []
+                        break
+                    intervals.append((int(visible[0]), int(visible[-1])))
+                if not intervals:
+                    bands = []
+                    break
+                left = max(interval[0] for interval in intervals)
+                right = min(interval[1] for interval in intervals)
+                if right <= left:
+                    bands = []
+                    break
+                bands.append((right - left + 1, x1 + (left + right) / 2))
+            if len(bands) != line_count:
+                continue
+
+            lines: list[str] = []
+            line_centers: list[float] = []
+            word_index = 0
+            fits = True
+            for available_width, line_center in bands:
+                line_words: list[str] = []
+                while word_index < len(words):
+                    candidate = " ".join((*line_words, words[word_index]))
+                    if metrics.textlength(candidate, font=font) > available_width:
+                        break
+                    line_words.append(words[word_index])
+                    word_index += 1
+                if not line_words:
+                    fits = False
+                    break
+                lines.append(" ".join(line_words))
+                line_centers.append(line_center)
+                if word_index == len(words):
+                    break
+            if fits and word_index == len(words):
+                return TextLayout(
+                    text_box,
+                    polygon,
+                    font,
+                    lines,
+                    line_height,
+                    color,
+                    line_centers=line_centers,
+                    clip_mask=clip_mask,
+                    line_top=top,
+                ), "ready_closed_bubble"
+    return None, "font_does_not_fit_closed_bubble"
+
+
 def _layout_text(
     bubble: dict,
     image_size: tuple[int, int],
     font_path: str,
     metrics: ImageDraw.ImageDraw,
+    closed_interior: ClosedBubbleInterior | None = None,
 ) -> tuple[TextLayout | None, str]:
     width, height = image_size
     safe_bounds = _pixel_box(bubble.get("placement_box_2d", []), width, height)
@@ -377,10 +638,19 @@ def _layout_text(
     if polygon is None and safe_bounds is not None:
         x1, y1, x2, y2 = safe_bounds
         polygon = [(x1, y1), (x2 - 1, y1), (x2 - 1, y2 - 1), (x1, y2 - 1)]
-    if polygon is None:
-        return None, "invalid_geometry: missing usable placement polygon and box"
     if color is None:
         return None, "invalid_colors"
+    if closed_interior is not None:
+        return _layout_closed_bubble_text(
+            text,
+            color,
+            closed_interior,
+            image_size,
+            font_path,
+            metrics,
+        )
+    if polygon is None:
+        return None, "invalid_geometry: missing usable placement polygon and box"
 
     polygon_box = _polygon_bounds(polygon)
     if safe_bounds is None:
@@ -488,6 +758,7 @@ def render_translated_image(
     skipped_colors = 0
     skipped_font_fit = 0
     inpainted_count = 0
+    closed_bubble_fills = 0
     skipped_ink_masks = 0
     inpaint_skipped_geometry = 0
     inpaint_errors = 0
@@ -537,13 +808,43 @@ def render_translated_image(
                 bubble.get("source_outline_color_hex"),
                 normalized["source_outline_color_hex"],
             )
+        closed_interior = _detect_closed_bubble_interior(output, normalized)
+        if closed_interior is None:
+            logger.info(
+                "Bubble %d has no verified closed monochrome interior; using box-based renderer",
+                index,
+            )
         try:
-            layout, layout_status = _layout_text(normalized, output.size, font_path or "", metrics)
+            layout, layout_status = _layout_text(
+                normalized,
+                output.size,
+                font_path or "",
+                metrics,
+                closed_interior,
+            )
         except Exception:
             layout_errors += 1
             logger.exception("Bubble %d layout failed", index)
             _log_bubble(index, bubble, "skipped: layout exception", font_path, logging.ERROR)
             continue
+        if layout is None and closed_interior is not None:
+            logger.warning(
+                "Bubble %d closed-interior layout failed (%s); retrying box-based layout",
+                index,
+                layout_status,
+            )
+            try:
+                layout, layout_status = _layout_text(
+                    normalized,
+                    output.size,
+                    font_path or "",
+                    metrics,
+                )
+            except Exception:
+                layout_errors += 1
+                logger.exception("Bubble %d box-based fallback layout failed", index)
+                _log_bubble(index, bubble, "skipped: layout exception", font_path, logging.ERROR)
+                continue
         if layout is None:
             if layout_status.startswith("invalid_geometry"):
                 skipped_geometry += 1
@@ -571,9 +872,11 @@ def render_translated_image(
 
         inpaint_status = "not_attempted"
         try:
-            output, inpaint_status = _erase_original_text(output, normalized)
+            output, inpaint_status = _erase_original_text(output, normalized, closed_interior)
             if inpaint_status == "inpainted":
                 inpainted_count += 1
+            elif inpaint_status == "filled_closed_bubble":
+                closed_bubble_fills += 1
             elif inpaint_status == "invalid_geometry":
                 inpaint_skipped_geometry += 1
             elif inpaint_status == "empty_ink_mask":
@@ -586,29 +889,43 @@ def render_translated_image(
         try:
             x1, y1, x2, y2 = layout.text_box
             total_height = layout.line_height * len(layout.lines)
-            y = y1 + (y2 - y1 - total_height) // 2
+            y = (
+                layout.line_top
+                if layout.line_top is not None
+                else y1 + (y2 - y1 - total_height) // 2
+            )
             text_layer = Image.new("RGBA", output.size, (0, 0, 0, 0))
             draw = ImageDraw.Draw(text_layer)
-            for line in layout.lines:
+            for line_index, line in enumerate(layout.lines):
                 line_width = draw.textlength(line, font=layout.font)
+                line_center = (
+                    layout.line_centers[line_index]
+                    if layout.line_centers is not None
+                    else (x1 + x2) / 2
+                )
                 draw.text(
-                    (x1 + (x2 - x1 - line_width) / 2, y),
+                    (line_center - line_width / 2, y),
                     line,
                     font=layout.font,
                     fill=layout.color,
                 )
                 y += layout.line_height
+            clip_mask = (
+                layout.clip_mask
+                if layout.clip_mask is not None
+                else _bubble_mask(output.size, layout.polygon)
+            )
             text_layer.putalpha(
                 ImageChops.multiply(
                     text_layer.getchannel("A"),
-                    _bubble_mask(output.size, layout.polygon),
+                    clip_mask,
                 )
             )
             if text_layer.getchannel("A").getbbox() is None:
                 raise ValueError("Translated text was fully clipped by its placement polygon")
             output = Image.alpha_composite(output.convert("RGBA"), text_layer).convert("RGB")
             drawn_count += 1
-            _log_bubble(index, bubble, f"drawn; inpaint={inpaint_status}", font_path)
+            _log_bubble(index, bubble, f"drawn; erase={inpaint_status}", font_path)
         except Exception:
             draw_errors += 1
             logger.exception("Bubble %d text drawing failed", index)
@@ -652,12 +969,13 @@ def render_translated_image(
         inpaint_errors=inpaint_errors,
         draw_errors=draw_errors,
         layout_errors=layout_errors,
+        closed_bubble_fills=closed_bubble_fills,
     )
     logger.info(
         "Rendered image %dx%d: detected=%d inpainted=%d drawn=%d skipped_geometry=%d "
         "skipped_colors=%d skipped_ink_masks=%d skipped_font_fit=%d "
         "inpaint_skipped_geometry=%d inpaint_errors=%d draw_errors=%d layout_errors=%d "
-        "font_path=%r",
+        "closed_bubble_fills=%d font_path=%r",
         width,
         height,
         stats.detected_bubbles,
@@ -671,6 +989,7 @@ def render_translated_image(
         stats.inpaint_errors,
         stats.draw_errors,
         stats.layout_errors,
+        closed_bubble_fills,
         stats.font_path,
     )
     return result.getvalue(), stats

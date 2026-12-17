@@ -160,10 +160,12 @@ async def translate(request: TranslateRequest):
         if not rendered.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("Image renderer did not produce a valid PNG")
         logger.info(
-            "Translation complete: detected=%d rendered=%d inpainted=%d png_bytes=%d",
+            "Translation complete: detected=%d rendered=%d inpainted=%d "
+            "closed_bubble_fills=%d png_bytes=%d",
             render_stats.detected_bubbles,
             render_stats.drawn_bubbles,
             render_stats.inpainted_bubbles,
+            render_stats.closed_bubble_fills,
             len(rendered),
         )
     except Exception as exc:
@@ -175,6 +177,7 @@ async def translate(request: TranslateRequest):
         "detected_bubble_count": render_stats.detected_bubbles,
         "rendered_bubble_count": render_stats.drawn_bubbles,
         "inpainted_bubble_count": render_stats.inpainted_bubbles,
+        "closed_bubble_fill_count": render_stats.closed_bubble_fills,
         "render_id": uuid.uuid4().hex,
         "image_base64": base64.b64encode(rendered).decode("ascii"),
         "mime_type": "image/png",

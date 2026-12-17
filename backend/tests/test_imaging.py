@@ -6,9 +6,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from app.imaging import (
+    _detect_closed_bubble_interior,
     _erase_original_text,
     _font_path,
     _layout_text,
@@ -35,6 +37,28 @@ def ellipse_polygon(ymin: int, xmin: int, ymax: int, xmax: int, points: int = 32
         ]
         for index in range(points)
     ]
+
+
+def closed_bubble_fixture(background: str = "#FFFFFF", open_gap: bool = False):
+    outside = "#D8D8D8" if background == "#FFFFFF" else "#FFFFFF"
+    ink = "#000000" if background == "#FFFFFF" else "#FFFFFF"
+    image = Image.new("RGB", (220, 180), outside)
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((45, 20, 175, 160), fill=background, outline=ink, width=4)
+    draw.text((90, 78), "OLD", fill=ink)
+    if open_gap:
+        draw.rectangle((103, 16, 117, 24), fill=outside)
+    bubble = {
+        "box_2d": [280, 340, 720, 660],
+        "placement_box_2d": [180, 180, 820, 820],
+        "placement_polygon_2d": ellipse_polygon(110, 200, 890, 800),
+        "translated_text": "Nghe tin cả làng bị tấn công nên ta đến xem thử.",
+        "bg_color_hex": background,
+        "text_color_hex": ink,
+        "source_text_color_hex": ink,
+        "source_outline_color_hex": ink,
+    }
+    return image, bubble
 
 
 class ImageRenderingTests(unittest.TestCase):
@@ -232,6 +256,60 @@ class ImageRenderingTests(unittest.TestCase):
 
         self.assertEqual(status, "inpainted")
         self.assertGreater(min(cleaned.getpixel((51, 40))), 200)
+
+    def test_closed_white_bubble_is_filled_and_translation_uses_per_line_widths(self):
+        source, bubble = closed_bubble_fixture()
+        interior = _detect_closed_bubble_interior(source, bubble)
+
+        self.assertIsNotNone(interior)
+        self.assertGreaterEqual(interior.area_ratio, 0.4)
+        self.assertLessEqual(interior.area_ratio, 4.0)
+        cleaned, erase_status = _erase_original_text(source, bubble, interior)
+        x1, y1, x2, y2 = interior.bounds
+        cleaned_pixels = np.asarray(cleaned)[y1:y2, x1:x2]
+        self.assertEqual(erase_status, "filled_closed_bubble")
+        self.assertTrue((cleaned_pixels[interior.fill_mask > 0] == (255, 255, 255)).all())
+        self.assertEqual(cleaned.getpixel((45, 90)), (0, 0, 0))
+
+        metrics = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+        layout, status = _layout_text(
+            bubble,
+            source.size,
+            _font_path(),
+            metrics,
+            interior,
+        )
+        self.assertEqual(status, "ready_closed_bubble")
+        self.assertIsNotNone(layout)
+        self.assertEqual(len(layout.lines), len(layout.line_centers))
+        self.assertIsNotNone(layout.clip_mask)
+
+        source_buffer = io.BytesIO()
+        source.save(source_buffer, format="PNG")
+        output, stats = render_translated_image(source_buffer.getvalue(), [bubble])
+        self.assertEqual(stats.closed_bubble_fills, 1)
+        self.assertEqual(stats.inpainted_bubbles, 0)
+        self.assertEqual(stats.drawn_bubbles, 1)
+        with Image.open(io.BytesIO(output)) as rendered:
+            self.assertEqual(rendered.getpixel((45, 90)), (0, 0, 0))
+
+    def test_closed_black_bubble_uses_black_fill(self):
+        source, bubble = closed_bubble_fixture("#000000")
+        interior = _detect_closed_bubble_interior(source, bubble)
+
+        self.assertIsNotNone(interior)
+        cleaned, status = _erase_original_text(source, bubble, interior)
+        x1, y1, x2, y2 = interior.bounds
+        cleaned_pixels = np.asarray(cleaned)[y1:y2, x1:x2]
+
+        self.assertEqual(status, "filled_closed_bubble")
+        self.assertTrue((cleaned_pixels[interior.fill_mask > 0] == (0, 0, 0)).all())
+        self.assertEqual(cleaned.getpixel((45, 90)), (255, 255, 255))
+
+    def test_open_bubble_falls_back_to_box_based_renderer(self):
+        source, bubble = closed_bubble_fixture(open_gap=True)
+
+        self.assertIsNone(_detect_closed_bubble_interior(source, bubble))
 
     def test_debug_draw_boxes_adds_red_outline_at_normalized_box(self):
         source = io.BytesIO()
