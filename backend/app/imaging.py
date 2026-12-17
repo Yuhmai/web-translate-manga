@@ -203,6 +203,13 @@ def _detect_closed_bubble_interior(
     bx1, by1, bx2, by2 = source_box
     box_width, box_height = bx2 - bx1, by2 - by1
     center_x, center_y = (bx1 + bx2) / 2, (by1 + by2) / 2
+    edge_margin_x, edge_margin_y = max(12, round(width * 0.08)), max(12, round(height * 0.08))
+    source_near_edge = (
+        bx1 <= edge_margin_x
+        or by1 <= edge_margin_y
+        or bx2 >= width - edge_margin_x
+        or by2 >= height - edge_margin_y
+    )
     patch_radius = max(4, min(12, round(min(box_width, box_height) * 0.08)))
     patch_x1, patch_x2 = max(0, int(center_x) - patch_radius), min(width, int(center_x) + patch_radius + 1)
     patch_y1, patch_y2 = max(0, int(center_y) - patch_radius), min(height, int(center_y) + patch_radius + 1)
@@ -211,37 +218,59 @@ def _detect_closed_bubble_interior(
     if np.count_nonzero(patch_matches) < 3:
         return None
 
-    source_region = gray[by1:by2, bx1:bx2]
-    candidates = source_region > background_threshold if is_white else source_region < background_threshold
-    candidate_y, candidate_x = np.nonzero(candidates)
-    if len(candidate_x) == 0:
-        return None
-    distances = (candidate_x + bx1 - center_x) ** 2 + (candidate_y + by1 - center_y) ** 2
-    nearest = int(np.argmin(distances))
-    max_seed_distance = max(10, min(box_width, box_height) * 0.15)
-    if distances[nearest] > max_seed_distance**2:
-        return None
-    seed_x, seed_y = int(candidate_x[nearest] + bx1), int(candidate_y[nearest] + by1)
-
     barrier = gray < border_threshold if is_white else gray > border_threshold
     barrier_mask = np.where(barrier, 255, 0).astype(np.uint8)
     seal_kernel = np.ones((3, 3), dtype=np.uint8)
     barrier_mask = cv2.morphologyEx(barrier_mask, cv2.MORPH_CLOSE, seal_kernel)
     barrier_mask = cv2.dilate(barrier_mask, seal_kernel, iterations=1)
-    free_mask = np.where(barrier_mask == 0, 1, 0).astype(np.uint8)
+    barrier_mask[0, :] = 255
+    barrier_mask[-1, :] = 255
+    barrier_mask[:, 0] = 255
+    barrier_mask[:, -1] = 255
+    background_pixels = gray > background_threshold if is_white else gray < background_threshold
+    free_pixels = barrier_mask == 0
+    if source_near_edge:
+        free_pixels &= background_pixels
+        free_pixels[by1:by2, bx1:bx2] = barrier_mask[by1:by2, bx1:bx2] == 0
+    source_region_free = free_pixels[by1:by2, bx1:bx2]
+    candidate_y, candidate_x = np.nonzero(source_region_free)
+    if len(candidate_x) == 0:
+        return None
+    distances = (candidate_x + bx1 - center_x) ** 2 + (candidate_y + by1 - center_y) ** 2
+    max_seed_distance = max(10, min(box_width, box_height) * 0.15)
+    eligible = distances <= max_seed_distance**2
+    if not np.any(eligible):
+        return None
+    free_mask = np.where(free_pixels, 1, 0).astype(np.uint8)
     _, labels, stats, _ = cv2.connectedComponentsWithStats(free_mask, connectivity=8)
-    component_label = int(labels[seed_y, seed_x])
+    candidate_labels = labels[candidate_y + by1, candidate_x + bx1]
+    best_label = 0
+    best_area = 0
+    best_distance = float("inf")
+    for label in np.unique(candidate_labels[eligible]):
+        label = int(label)
+        if label == 0:
+            continue
+        label_distances = distances[eligible & (candidate_labels == label)]
+        nearest_distance = float(np.min(label_distances))
+        area = int(stats[label, cv2.CC_STAT_AREA])
+        if area > best_area or (area == best_area and nearest_distance < best_distance):
+            best_label = label
+            best_area = area
+            best_distance = nearest_distance
+    component_label = best_label
     if component_label == 0:
         return None
 
     component_stats = stats[component_label]
     component_x, component_y, component_width, component_height, _ = component_stats
-    if (
-        component_x <= 0
-        or component_y <= 0
-        or component_x + component_width >= width
-        or component_y + component_height >= height
-    ):
+    touches_image_edge = (
+        component_x <= 1
+        or component_y <= 1
+        or component_x + component_width >= width - 1
+        or component_y + component_height >= height - 1
+    )
+    if touches_image_edge and not source_near_edge:
         return None
 
     component = np.where(labels == component_label, 255, 0).astype(np.uint8)
@@ -254,7 +283,8 @@ def _detect_closed_bubble_interior(
     area = int(cv2.countNonZero(filled))
     box_area = box_width * box_height
     area_ratio = area / box_area if box_area else 0
-    if area_ratio < 0.4 or area_ratio > 4.0 or area >= width * height * 0.35:
+    max_area_ratio = 10.0 if touches_image_edge else 4.0
+    if area_ratio < 0.4 or area_ratio > max_area_ratio or area >= width * height * 0.35:
         return None
 
     border_shrink = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
@@ -389,15 +419,25 @@ def _erase_original_text(
         return image, "invalid_colors"
 
     source_x1, source_y1, source_x2, source_y2 = text_bounds
-    padding_x = max(2, math.ceil((source_x2 - source_x1) * 0.07))
+    source_width, source_height = source_x2 - source_x1, source_y2 - source_y1
+    padding_x = max(2, math.ceil(source_width * 0.07))
     padding_y = max(2, math.ceil((source_y2 - source_y1) * 0.07))
-    x1, y1 = max(0, source_x1 - padding_x), max(0, source_y1 - padding_y)
-    x2, y2 = min(width, source_x2 + padding_x), min(height, source_y2 + padding_y)
+    is_vertical_narration = (
+        bubble.get("is_narration") is True
+        and source_height > source_width * 1.2
+    )
+    narration_scan_padding = max(20, math.ceil(source_width * 1.5)) if is_vertical_narration else 0
+    x1 = max(0, source_x1 - padding_x - narration_scan_padding)
+    y1 = max(0, source_y1 - padding_y)
+    x2 = min(width, source_x2 + padding_x + narration_scan_padding)
+    y2 = min(height, source_y2 + padding_y)
     erase_box = (x1, y1, x2, y2)
     logger.info(
-        "Original-text erase region: box_2d=%r erase_box_pixels=%r image=%dx%d",
+        "Original-text erase region: box_2d=%r erase_box_pixels=%r "
+        "vertical_narration_scan=%s image=%dx%d",
         bubble.get("box_2d"),
         erase_box,
+        is_vertical_narration,
         width,
         height,
     )
@@ -415,18 +455,76 @@ def _erase_original_text(
     color_match = np.minimum.reduce(color_distances) <= 90
     text_mask = (color_match & (background_distance >= 35)).astype(np.uint8)
     background_pixels = text_region[background_distance < 35]
-    uniform_background = (
-        len(background_pixels) > 0
-        and float(np.mean(np.std(background_pixels.astype(np.float32), axis=0))) < 8
+    background_variation = (
+        float(np.mean(np.std(background_pixels.astype(np.float32), axis=0)))
+        if len(background_pixels) > 0
+        else float("inf")
     )
     if not np.any(text_mask):
         return image, "no_ink_detected"
 
-    kernel_size = max(3, min(7, (min(y2 - y1, x2 - x1) // 12) | 1))
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
-    text_mask = cv2.dilate(text_mask, kernel, iterations=2 if uniform_background else 1)
-    inpaint_radius = max(2, min(5, min(y2 - y1, x2 - x1) // 12))
-    padding = max(kernel_size, inpaint_radius * 3)
+    if is_vertical_narration:
+        base_x1 = max(0, source_x1 - padding_x)
+        base_x2 = min(width, source_x2 + padding_x)
+        base_y1 = max(0, source_y1 - padding_y)
+        base_y2 = min(height, source_y2 + padding_y)
+        base_local = (
+            base_x1 - x1,
+            base_y1 - y1,
+            base_x2 - x1,
+            base_y2 - y1,
+        )
+        base_mask = np.zeros_like(text_mask)
+        bx1, by1, bx2, by2 = base_local
+        base_mask[by1:by2, bx1:bx2] = text_mask[by1:by2, bx1:bx2]
+
+        component_count, component_labels, component_stats, _ = cv2.connectedComponentsWithStats(
+            text_mask,
+            connectivity=8,
+        )
+        max_neighbor_span = max(36, math.ceil(source_width * 2.5))
+        max_neighbor_gap = max(12, math.ceil(source_width * 1.5))
+        for component_id in range(1, component_count):
+            component_x, component_y, component_width, component_height, component_area = (
+                component_stats[component_id]
+            )
+            component_mask = component_labels == component_id
+            component_overlaps_base = np.any(base_mask[component_mask])
+            component_outside_base = component_mask.copy()
+            component_outside_base[by1:by2, bx1:bx2] = False
+            if not np.any(component_outside_base):
+                continue
+            component_center_y = y1 + component_y + component_height / 2
+            distance_to_base = max(
+                base_x1 - (x1 + component_x + component_width),
+                x1 + component_x - base_x2,
+                0,
+            )
+            if component_overlaps_base:
+                distance_to_base = 0
+            if (
+                distance_to_base <= max_neighbor_gap
+                and abs(component_center_y - (source_y1 + source_y2) / 2) <= source_height * 0.6
+                and component_width <= max_neighbor_span
+                and component_height <= max_neighbor_span
+                and component_area <= max(600, source_width * source_width * 4)
+            ):
+                base_mask[component_mask] = 1
+        text_mask = base_mask
+        if not np.any(text_mask):
+            return image, "no_ink_detected"
+
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    text_mask = cv2.dilate(text_mask, kernel, iterations=1)
+    flat_background = background_variation < 2 or min(bg_color) > 235 or max(bg_color) < 30
+    if flat_background:
+        cleaned_region = source[y1:y2, x1:x2].copy()
+        cleaned_region[text_mask > 0] = bg_color
+        image.paste(Image.fromarray(cleaned_region), (x1, y1))
+        return image, "inpainted"
+
+    inpaint_radius = 3
+    padding = max(3, inpaint_radius * 2)
     left, top = max(0, x1 - padding), max(0, y1 - padding)
     right, bottom = min(width, x2 + padding), min(height, y2 + padding)
     roi_bounds = (left, top, right, bottom)

@@ -306,6 +306,67 @@ class ImageRenderingTests(unittest.TestCase):
         self.assertTrue((cleaned_pixels[interior.fill_mask > 0] == (0, 0, 0)).all())
         self.assertEqual(cleaned.getpixel((45, 90)), (255, 255, 255))
 
+    def test_closed_bubble_touching_image_edge_keeps_outline_and_page_art(self):
+        edge_cases = [
+            ((-45, 20, 115, 160), (35, 90), (113, 90)),
+            ((105, 20, 265, 160), (185, 90), (107, 90)),
+            ((40, -40, 180, 100), (110, 30), (110, 97)),
+            ((40, 80, 180, 220), (110, 150), (110, 83)),
+        ]
+        for ellipse_bounds, center, outline_point in edge_cases:
+            with self.subTest(edge=ellipse_bounds):
+                image = Image.new("RGB", (220, 180), "#D8D8D8")
+                draw = ImageDraw.Draw(image)
+                draw.ellipse(ellipse_bounds, fill="#FFFFFF", outline="#000000", width=4)
+                draw.text((center[0] - 15, center[1] - 5), "OLD", fill="#000000")
+                x1, x2 = center[0] - 20, center[0] + 20
+                y1, y2 = center[1] - 18, center[1] + 18
+                bubble = {
+                    "box_2d": [
+                        round(y1 / 180 * 1000),
+                        round(x1 / 220 * 1000),
+                        round(y2 / 180 * 1000),
+                        round(x2 / 220 * 1000),
+                    ],
+                    "translated_text": "Ngoan lắm.",
+                    "bg_color_hex": "#FFFFFF",
+                    "text_color_hex": "#000000",
+                    "source_text_color_hex": "#000000",
+                    "source_outline_color_hex": "#000000",
+                }
+
+                interior = _detect_closed_bubble_interior(image, bubble)
+
+                self.assertIsNotNone(interior)
+                cleaned, status = _erase_original_text(image, bubble, interior)
+
+                self.assertEqual(status, "filled_closed_bubble")
+                self.assertEqual(cleaned.getpixel(outline_point), image.getpixel(outline_point))
+                self.assertEqual(cleaned.getpixel((5, 5)), image.getpixel((5, 5)))
+
+    def test_vertical_narration_erases_neighboring_column_without_touching_art(self):
+        image = Image.new("RGB", (180, 200), "#FFFFFF")
+        draw = ImageDraw.Draw(image)
+        for y in range(50, 151, 25):
+            draw.rectangle((84, y, 87, y + 8), fill="#000000")
+            draw.rectangle((66, y, 69, y + 8), fill="#000000")
+        draw.line((49, 45, 49, 155), fill="#000000", width=3)
+        bubble = {
+            "box_2d": [200, 450, 800, 510],
+            "is_narration": True,
+            "bg_color_hex": "#FFFFFF",
+            "source_text_color_hex": "#000000",
+            "source_outline_color_hex": "#FFFFFF",
+        }
+
+        cleaned, status = _erase_original_text(image, bubble)
+
+        self.assertEqual(status, "inpainted")
+        for y in range(54, 160, 25):
+            self.assertEqual(cleaned.getpixel((67, y)), (255, 255, 255))
+            self.assertEqual(cleaned.getpixel((85, y)), (255, 255, 255))
+        self.assertEqual(cleaned.getpixel((49, 100)), (0, 0, 0))
+
     def test_open_bubble_falls_back_to_box_based_renderer(self):
         source, bubble = closed_bubble_fixture(open_gap=True)
 
