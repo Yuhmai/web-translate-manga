@@ -1,0 +1,100 @@
+import asyncio
+import base64
+import logging
+from contextlib import asynccontextmanager
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from app.config import FRONTEND_ORIGIN, MAX_IMAGE_BYTES
+from app.gemini import analyze_page
+from app.imaging import render_translated_image
+from app.scraper import extract_chapter_images, fetch_image
+from app.security import validate_public_url
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+class TranslateRequest(BaseModel):
+    image_url: str = Field(min_length=8, max_length=4096)
+    referer: str | None = Field(default=None, max_length=4096)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    yield
+
+
+app = FastAPI(title="Manga Translator API", version="1.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[FRONTEND_ORIGIN],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/chapter")
+async def chapter(url: str = Query(min_length=8, max_length=4096)):
+    validate_public_url(url)
+    try:
+        images = await extract_chapter_images(url)
+    except Exception as exc:
+        logger.exception("Could not extract chapter images")
+        raise HTTPException(status_code=502, detail=f"Không thể đọc chương truyện: {exc}") from exc
+    if not images:
+        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh trang truyện trên URL này.")
+    return {
+        "title": urlparse(url).path.rstrip("/").split("/")[-1] or "Chương truyện",
+        "referer": url,
+        "pages": [{"index": index, "image_url": image} for index, image in enumerate(images)],
+    }
+
+
+@app.get("/api/proxy")
+async def image_proxy(url: str = Query(min_length=8, max_length=4096), referer: str | None = None):
+    validate_public_url(url)
+    try:
+        data, content_type = await fetch_image(url, referer)
+    except Exception as exc:
+        logger.warning("Image proxy failed for host %s: %s", urlparse(url).hostname, exc)
+        raise HTTPException(status_code=502, detail=f"Không tải được ảnh: {exc}") from exc
+    from fastapi.responses import Response
+
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.post("/api/translate")
+async def translate(request: TranslateRequest):
+    validate_public_url(request.image_url)
+    if request.referer:
+        validate_public_url(request.referer)
+    try:
+        image_bytes, mime_type = await fetch_image(request.image_url, request.referer)
+        if len(image_bytes) > MAX_IMAGE_BYTES:
+            raise ValueError("Ảnh vượt quá giới hạn 20 MB")
+        analysis = await asyncio.to_thread(analyze_page, image_bytes, mime_type)
+        bubbles = analysis.get("bubbles", [])
+        rendered = await asyncio.to_thread(render_translated_image, image_bytes, bubbles)
+    except Exception as exc:
+        logger.exception("Page translation failed")
+        raise HTTPException(status_code=502, detail=f"Không thể dịch trang truyện: {exc}") from exc
+
+    return {
+        "bubbles": bubbles,
+        "image_base64": base64.b64encode(rendered).decode("ascii"),
+        "mime_type": "image/png",
+    }
