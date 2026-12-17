@@ -103,6 +103,23 @@ class ImageRenderingTests(unittest.TestCase):
         self.assertIsNotNone(layout)
         self.assertGreater(layout.bounds[2] - layout.bounds[0], 60)
 
+    def test_font_size_scales_with_page_width_for_long_dialogue(self):
+        bubble = {
+            "box_2d": [400, 450, 600, 550],
+            "placement_box_2d": [250, 250, 750, 750],
+            "placement_polygon_2d": rectangle_polygon(250, 250, 750, 750),
+            "translated_text": "Ta cũng giống cô rồi đấy, trông ngầu đúng không?",
+            "bg_color_hex": "#FFFFFF",
+            "text_color_hex": "#000000",
+        }
+        metrics = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+
+        layout, _ = _layout_text(bubble, (713, 1009), _font_path(), metrics)
+
+        self.assertIsNotNone(layout)
+        self.assertLessEqual(layout.font.size, 22)
+        self.assertLessEqual(len(layout.lines), 4)
+
     def test_original_text_erasure_does_not_require_placement_geometry(self):
         image = Image.new("RGB", (160, 100))
         pixels = image.load()

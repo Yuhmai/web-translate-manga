@@ -367,7 +367,8 @@ def _layout_text(
     inset_x, inset_y = max(2, (x2 - x1) // 20), max(2, (y2 - y1) // 20)
     max_width = max(1, x2 - x1 - 2 * inset_x)
     max_height = max(1, y2 - y1 - 2 * inset_y)
-    for size in range(max(9, min(38, max_height)), 0, -1):
+    font_size_cap = min(38, max(9, round(width * 0.03)))
+    for size in range(max(9, min(font_size_cap, max_height)), 0, -1):
         try:
             font = ImageFont.truetype(font_path, size)
         except OSError as exc:
