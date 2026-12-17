@@ -1,5 +1,6 @@
 import io
 import logging
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +34,7 @@ class RenderStats:
 
 @dataclass(frozen=True)
 class TextLayout:
-    bounds: tuple[int, int, int, int]
+    text_box: tuple[int, int, int, int]
     polygon: list[tuple[int, int]]
     font: ImageFont.ImageFont
     lines: list[str]
@@ -221,7 +222,6 @@ def _log_bubble(
 def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image, str]:
     width, height = image.size
     text_bounds = _pixel_box(bubble.get("box_2d", []), width, height)
-    polygon = _pixel_polygon(bubble.get("placement_polygon_2d", []), width, height)
     text_color = _parse_rgb(bubble.get("source_text_color_hex", ""))
     bg_color = _parse_rgb(bubble.get("bg_color_hex", ""))
     outline_color = _parse_rgb(bubble.get("source_outline_color_hex", ""))
@@ -234,13 +234,20 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image,
     ):
         return image, "invalid_colors"
 
-    if polygon:
-        x1, y1, x2, y2 = _polygon_bounds(polygon)
-    else:
-        x1, y1, x2, y2 = text_bounds
-        padding_x, padding_y = max(1, (x2 - x1) // 10), max(1, (y2 - y1) // 10)
-        x1, y1 = max(0, x1 - padding_x), max(0, y1 - padding_y)
-        x2, y2 = min(width, x2 + padding_x), min(height, y2 + padding_y)
+    source_x1, source_y1, source_x2, source_y2 = text_bounds
+    padding_x = max(2, math.ceil((source_x2 - source_x1) * 0.07))
+    padding_y = max(2, math.ceil((source_y2 - source_y1) * 0.07))
+    x1, y1 = max(0, source_x1 - padding_x), max(0, source_y1 - padding_y)
+    x2, y2 = min(width, source_x2 + padding_x), min(height, source_y2 + padding_y)
+    erase_box = (x1, y1, x2, y2)
+    logger.info(
+        "Original-text erase region: box_2d=%r erase_box_pixels=%r image=%dx%d",
+        bubble.get("box_2d"),
+        erase_box,
+        width,
+        height,
+    )
+
     source = np.asarray(image)
     text_region = source[y1:y2, x1:x2].astype(np.int16)
     target_colors = [text_color]
@@ -258,19 +265,12 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image,
         len(background_pixels) > 0
         and float(np.mean(np.std(background_pixels.astype(np.float32), axis=0))) < 8
     )
-    local_polygon = None
-    if polygon:
-        local_polygon = [(x - x1, y - y1) for x, y in polygon]
-        bubble_mask = np.asarray(_bubble_mask((x2 - x1, y2 - y1), local_polygon))
-        text_mask = cv2.bitwise_and(text_mask, bubble_mask)
     if not np.any(text_mask):
         return image, "no_ink_detected"
 
     kernel_size = max(3, min(7, (min(y2 - y1, x2 - x1) // 12) | 1))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
     text_mask = cv2.dilate(text_mask, kernel, iterations=2 if uniform_background else 1)
-    if local_polygon:
-        text_mask = cv2.bitwise_and(text_mask, bubble_mask)
     inpaint_radius = max(2, min(5, min(y2 - y1, x2 - x1) // 12))
     padding = max(kernel_size, inpaint_radius * 3)
     left, top = max(0, x1 - padding), max(0, y1 - padding)
@@ -304,15 +304,16 @@ def _normalize_translated_text(text: str) -> str:
 
 def _inset_polygon(
     polygon: list[tuple[int, int]],
-    fraction: float,
+    fraction: float | tuple[float, float],
 ) -> list[tuple[int, int]]:
     center_x = sum(point[0] for point in polygon) / len(polygon)
     center_y = sum(point[1] for point in polygon) / len(polygon)
-    scale = 1 - fraction
+    inset_x, inset_y = fraction if isinstance(fraction, tuple) else (fraction, fraction)
+    scale_x, scale_y = 1 - inset_x, 1 - inset_y
     return [
         (
-            round(center_x + (x - center_x) * scale),
-            round(center_y + (y - center_y) * scale),
+            round(center_x + (x - center_x) * scale_x),
+            round(center_y + (y - center_y) * scale_y),
         )
         for x, y in polygon
     ]
@@ -383,13 +384,13 @@ def _layout_text(
 
     polygon_box = _polygon_bounds(polygon)
     if safe_bounds is None:
-        bounds = polygon_box
+        placement_bounds = polygon_box
     else:
         x1 = max(safe_bounds[0], polygon_box[0])
         y1 = max(safe_bounds[1], polygon_box[1])
         x2 = min(safe_bounds[2], polygon_box[2])
         y2 = min(safe_bounds[3], polygon_box[3])
-        bounds = (x1, y1, x2, y2) if x2 > x1 and y2 > y1 else polygon_box
+        placement_bounds = (x1, y1, x2, y2) if x2 > x1 and y2 > y1 else polygon_box
 
     contour = np.asarray(polygon, dtype=np.int32).reshape((-1, 1, 2))
     if source_bounds is not None:
@@ -403,13 +404,13 @@ def _layout_text(
                 anchor_x,
                 anchor_y,
             )
-            anchor_y = (bounds[1] + bounds[3]) / 2
+            anchor_y = (placement_bounds[1] + placement_bounds[3]) / 2
     else:
-        anchor_x = (bounds[0] + bounds[2]) / 2
-        anchor_y = (bounds[1] + bounds[3]) / 2
+        anchor_x = (placement_bounds[0] + placement_bounds[2]) / 2
+        anchor_y = (placement_bounds[1] + placement_bounds[3]) / 2
 
-    safe_width = bounds[2] - bounds[0]
-    safe_height = bounds[3] - bounds[1]
+    safe_width = placement_bounds[2] - placement_bounds[0]
+    safe_height = placement_bounds[3] - placement_bounds[1]
     source_width = source_bounds[2] - source_bounds[0] if source_bounds else safe_width
     source_height = source_bounds[3] - source_bounds[1] if source_bounds else safe_height
     polygon_width = polygon_box[2] - polygon_box[0]
@@ -427,26 +428,30 @@ def _layout_text(
     x2 = x1 + expanded_width
     y1 = max(polygon_box[1], min(polygon_box[3] - safe_height, int(anchor_y - safe_height / 2)))
     y2 = y1 + safe_height
-    bounds = (x1, y1, x2, y2)
 
     inset_x = max(2, round((x2 - x1) * 0.11))
-    inset_y = max(2, round((y2 - y1) * 0.11))
-    text_bounds = (x1 + inset_x, y1 + inset_y, x2 - inset_x, y2 - inset_y)
-    inset_polygon = _inset_polygon(polygon, 0.11)
-    inset_polygon_box = _polygon_bounds(inset_polygon)
-    text_bounds = (
-        max(text_bounds[0], inset_polygon_box[0]),
-        max(text_bounds[1], inset_polygon_box[1]),
-        min(text_bounds[2], inset_polygon_box[2]),
-        min(text_bounds[3], inset_polygon_box[3]),
+    tapered_ends = _polygon_has_tapered_ends(polygon)
+    vertical_inset_ratio = 0.14 if tapered_ends else 0.11
+    text_box = (
+        x1 + inset_x,
+        y1 + max(2, round((y2 - y1) * vertical_inset_ratio)),
+        x2 - inset_x,
+        y2 - max(2, round((y2 - y1) * vertical_inset_ratio)),
     )
-    if text_bounds[2] <= text_bounds[0] or text_bounds[3] <= text_bounds[1]:
+    inset_polygon = _inset_polygon(polygon, (0.11, vertical_inset_ratio))
+    inset_polygon_box = _polygon_bounds(inset_polygon)
+    text_box = (
+        max(text_box[0], inset_polygon_box[0]),
+        max(text_box[1], inset_polygon_box[1]),
+        min(text_box[2], inset_polygon_box[2]),
+        min(text_box[3], inset_polygon_box[3]),
+    )
+    if text_box[2] <= text_box[0] or text_box[3] <= text_box[1]:
         return None, "invalid_geometry: no inner text area"
-    bounds = text_bounds
-    max_width = max(1, bounds[2] - bounds[0])
-    max_height = max(1, bounds[3] - bounds[1])
+    max_width = max(1, text_box[2] - text_box[0])
+    max_height = max(1, text_box[3] - text_box[1])
     font_size_cap = min(38, max(9, round(width * 0.03)))
-    if _polygon_has_tapered_ends(polygon):
+    if tapered_ends:
         font_size_cap = max(9, font_size_cap - 1)
     for size in range(max(9, min(font_size_cap, max_height)), 0, -1):
         try:
@@ -459,7 +464,7 @@ def _layout_text(
         if line_height * len(lines) <= max_height and all(
             metrics.textlength(line, font=font) <= max_width for line in lines
         ):
-            return TextLayout(bounds, inset_polygon, font, lines, line_height, color), "ready"
+            return TextLayout(text_box, inset_polygon, font, lines, line_height, color), "ready"
     return None, "font_does_not_fit"
 
 
@@ -556,12 +561,12 @@ def render_translated_image(
             continue
         logger.info(
             "Bubble %d layout pixels: source_box=%r placement_box=%r "
-            "polygon_bounds=%r draw_bounds=%r",
+            "polygon_bounds=%r text_box=%r",
             index,
             box_pixels,
             placement_pixels,
             _polygon_bounds(layout.polygon),
-            layout.bounds,
+            layout.text_box,
         )
 
         inpaint_status = "not_attempted"
@@ -579,7 +584,7 @@ def render_translated_image(
             logger.exception("Bubble %d original-text inpainting failed", index)
 
         try:
-            x1, y1, x2, y2 = layout.bounds
+            x1, y1, x2, y2 = layout.text_box
             total_height = layout.line_height * len(layout.lines)
             y = y1 + (y2 - y1 - total_height) // 2
             text_layer = Image.new("RGBA", output.size, (0, 0, 0, 0))

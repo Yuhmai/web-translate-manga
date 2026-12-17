@@ -80,9 +80,16 @@ class ImageRenderingTests(unittest.TestCase):
 
         self.assertIsNotNone(layout)
         original_xs = [point[0] for point in _pixel_polygon(bubble["placement_polygon_2d"], 713, 1009)]
+        original_ys = [point[1] for point in _pixel_polygon(bubble["placement_polygon_2d"], 713, 1009)]
         inset_xs = [point[0] for point in layout.polygon]
+        inset_ys = [point[1] for point in layout.polygon]
         self.assertGreater(min(inset_xs), min(original_xs))
         self.assertLess(max(inset_xs), max(original_xs))
+        self.assertAlmostEqual(
+            (max(inset_ys) - min(inset_ys)) / (max(original_ys) - min(original_ys)),
+            0.86,
+            delta=0.02,
+        )
         self.assertLessEqual(layout.font.size, 20)
 
     def test_vertical_japanese_box_expands_for_vietnamese_typesetting(self):
@@ -99,8 +106,8 @@ class ImageRenderingTests(unittest.TestCase):
         metrics = ImageDraw.Draw(Image.new("RGB", (1, 1)))
         layout, _ = _layout_text(bubble, (120, 200), _font_path(), metrics)
         self.assertIsNotNone(layout)
-        self.assertGreater(layout.bounds[2] - layout.bounds[0], 5)
-        self.assertAlmostEqual((layout.bounds[0] + layout.bounds[2]) / 2, 60, delta=1)
+        self.assertGreater(layout.text_box[2] - layout.text_box[0], 5)
+        self.assertAlmostEqual((layout.text_box[0] + layout.text_box[2]) / 2, 60, delta=1)
 
         result, stats = render_translated_image(
             source.getvalue(),
@@ -126,7 +133,7 @@ class ImageRenderingTests(unittest.TestCase):
         layout, _ = _layout_text(bubble, (200, 100), _font_path(), metrics)
 
         self.assertIsNotNone(layout)
-        self.assertAlmostEqual((layout.bounds[0] + layout.bounds[2]) / 2, 100, delta=1)
+        self.assertAlmostEqual((layout.text_box[0] + layout.text_box[2]) / 2, 100, delta=1)
 
     def test_long_translation_expands_into_available_bubble_width(self):
         bubble = {
@@ -142,7 +149,7 @@ class ImageRenderingTests(unittest.TestCase):
         layout, _ = _layout_text(bubble, (300, 160), _font_path(), metrics)
 
         self.assertIsNotNone(layout)
-        self.assertGreater(layout.bounds[2] - layout.bounds[0], 60)
+        self.assertGreater(layout.text_box[2] - layout.text_box[0], 60)
 
     def test_font_size_scales_with_page_width_for_long_dialogue(self):
         bubble = {
@@ -183,17 +190,18 @@ class ImageRenderingTests(unittest.TestCase):
         self.assertLessEqual(max(abs(channel - 157) for channel in restored_pixel), 2)
         self.assertEqual(cleaned.getpixel((10, 45)), image.getpixel((10, 45)))
 
-    def test_erases_ink_missed_by_source_box_but_inside_safe_polygon(self):
+    def test_erase_box_padding_catches_ink_just_outside_source_box(self):
         image = Image.new("RGB", (160, 100))
         pixels = image.load()
         for y in range(100):
             for x in range(160):
                 shade = 150 + x // 4
                 pixels[x, y] = (shade, shade, shade)
-        ImageDraw.Draw(image).text((25, 40), "OLD", fill="#000000")
+        draw = ImageDraw.Draw(image)
+        draw.text((30, 40), "OLD", fill="#000000")
+        draw.point((31, 37), fill="#000000")
         bubble = {
             "box_2d": [390, 200, 620, 340],
-            "placement_polygon_2d": rectangle_polygon(300, 100, 700, 400),
             "bg_color_hex": "#9D9D9D",
             "source_text_color_hex": "#000000",
             "source_outline_color_hex": "#9D9D9D",
@@ -202,8 +210,10 @@ class ImageRenderingTests(unittest.TestCase):
         cleaned, status = _erase_original_text(image, bubble)
 
         self.assertEqual(status, "inpainted")
-        restored_pixel = cleaned.getpixel((30, 45))
-        self.assertLessEqual(max(abs(channel - 157) for channel in restored_pixel), 2)
+        for point in ((31, 37), (31, 45)):
+            restored_pixel = cleaned.getpixel(point)
+            expected_shade = 150 + point[0] // 4
+            self.assertLessEqual(max(abs(channel - expected_shade) for channel in restored_pixel), 3)
 
     def test_expands_erase_mask_for_faint_ink_on_uniform_background(self):
         image = Image.new("RGB", (100, 80), "#FFFFFF")
