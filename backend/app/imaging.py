@@ -210,6 +210,7 @@ def _log_bubble(
 def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image, str]:
     width, height = image.size
     text_bounds = _pixel_box(bubble.get("box_2d", []), width, height)
+    polygon = _pixel_polygon(bubble.get("placement_polygon_2d", []), width, height)
     text_color = _parse_rgb(bubble.get("source_text_color_hex", ""))
     bg_color = _parse_rgb(bubble.get("bg_color_hex", ""))
     outline_color = _parse_rgb(bubble.get("source_outline_color_hex", ""))
@@ -222,10 +223,13 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image,
     ):
         return image, "invalid_colors"
 
-    x1, y1, x2, y2 = text_bounds
-    padding_x, padding_y = max(1, (x2 - x1) // 20), max(1, (y2 - y1) // 20)
-    x1, y1 = max(0, x1 - padding_x), max(0, y1 - padding_y)
-    x2, y2 = min(width, x2 + padding_x), min(height, y2 + padding_y)
+    if polygon:
+        x1, y1, x2, y2 = _polygon_bounds(polygon)
+    else:
+        x1, y1, x2, y2 = text_bounds
+        padding_x, padding_y = max(1, (x2 - x1) // 10), max(1, (y2 - y1) // 10)
+        x1, y1 = max(0, x1 - padding_x), max(0, y1 - padding_y)
+        x2, y2 = min(width, x2 + padding_x), min(height, y2 + padding_y)
     source = np.asarray(image)
     text_region = source[y1:y2, x1:x2].astype(np.int16)
     target_colors = [text_color]
@@ -238,12 +242,19 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image,
     background_distance = np.linalg.norm(text_region - np.asarray(bg_color, dtype=np.int16), axis=2)
     color_match = np.minimum.reduce(color_distances) <= 75
     text_mask = (color_match & (background_distance >= 35)).astype(np.uint8)
+    local_polygon = None
+    if polygon:
+        local_polygon = [(x - x1, y - y1) for x, y in polygon]
+        bubble_mask = np.asarray(_bubble_mask((x2 - x1, y2 - y1), local_polygon))
+        text_mask = cv2.bitwise_and(text_mask, bubble_mask)
     if not np.any(text_mask):
         return image, "no_ink_detected"
 
     kernel_size = max(3, min(7, (min(y2 - y1, x2 - x1) // 12) | 1))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
     text_mask = cv2.dilate(text_mask, kernel, iterations=1)
+    if local_polygon:
+        text_mask = cv2.bitwise_and(text_mask, bubble_mask)
     inpaint_radius = max(2, min(5, min(y2 - y1, x2 - x1) // 12))
     padding = max(kernel_size, inpaint_radius * 3)
     left, top = max(0, x1 - padding), max(0, y1 - padding)

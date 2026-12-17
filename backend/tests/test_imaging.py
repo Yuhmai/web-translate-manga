@@ -140,6 +140,29 @@ class ImageRenderingTests(unittest.TestCase):
         self.assertEqual(status, "inpainted")
         restored_pixel = cleaned.getpixel((30, 45))
         self.assertLessEqual(max(abs(channel - 157) for channel in restored_pixel), 2)
+        self.assertEqual(cleaned.getpixel((10, 45)), image.getpixel((10, 45)))
+
+    def test_erases_ink_missed_by_source_box_but_inside_safe_polygon(self):
+        image = Image.new("RGB", (160, 100))
+        pixels = image.load()
+        for y in range(100):
+            for x in range(160):
+                shade = 150 + x // 4
+                pixels[x, y] = (shade, shade, shade)
+        ImageDraw.Draw(image).text((25, 40), "OLD", fill="#000000")
+        bubble = {
+            "box_2d": [390, 200, 620, 340],
+            "placement_polygon_2d": rectangle_polygon(300, 100, 700, 400),
+            "bg_color_hex": "#9D9D9D",
+            "source_text_color_hex": "#000000",
+            "source_outline_color_hex": "#9D9D9D",
+        }
+
+        cleaned, status = _erase_original_text(image, bubble)
+
+        self.assertEqual(status, "inpainted")
+        restored_pixel = cleaned.getpixel((30, 45))
+        self.assertLessEqual(max(abs(channel - 157) for channel in restored_pixel), 2)
 
     def test_debug_draw_boxes_adds_red_outline_at_normalized_box(self):
         source = io.BytesIO()
