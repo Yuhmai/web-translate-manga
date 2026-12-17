@@ -25,6 +25,10 @@ class RenderStats:
     skipped_ink_masks: int
     skipped_font_fit: int
     font_path: str | None
+    inpaint_skipped_geometry: int = 0
+    inpaint_errors: int = 0
+    draw_errors: int = 0
+    layout_errors: int = 0
 
 
 @dataclass(frozen=True)
@@ -39,28 +43,47 @@ class TextLayout:
 
 def _font_path() -> str | None:
     global _FONT_PATH
-    if _FONT_PATH:
+    if _FONT_PATH and Path(_FONT_PATH).is_file():
         return _FONT_PATH
-    if FONT_DIR.exists():
-        candidates = sorted(
-            path for path in FONT_DIR.rglob("*.ttf")
-            if path.is_file() and not path.name.lower().startswith("readme")
-        )
-        if candidates:
-            _FONT_PATH = str(candidates[0])
-            return _FONT_PATH
-    for candidate in (
+    _FONT_PATH = None
+    bundled = sorted(
+        path for path in FONT_DIR.rglob("*.ttf")
+        if path.is_file() and not path.name.lower().startswith("readme")
+    ) if FONT_DIR.exists() else []
+    system_fonts = (
         Path("C:/Windows/Fonts/arial.ttf"),
+        Path("C:/Windows/Fonts/tahoma.ttf"),
+        Path("C:/Windows/Fonts/segoeui.ttf"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+        Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),
+        Path("/usr/share/fonts/truetype/freefont/FreeSans.ttf"),
         Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
-    ):
-        if candidate.is_file():
-            return str(candidate)
+        Path("/Library/Fonts/Arial.ttf"),
+    )
+    for candidate in [*bundled, *system_fonts]:
+        if not candidate.is_file():
+            continue
+        try:
+            font = ImageFont.truetype(str(candidate), 20)
+            missing_glyph = font.getmask("\U0010FFFF")
+            if any(
+                font.getmask(character).size == missing_glyph.size
+                and bytes(font.getmask(character)) == bytes(missing_glyph)
+                for character in "ăâêôơưđấềộứ"
+            ):
+                logger.warning("Font does not support Vietnamese diacritics: %s", candidate)
+                continue
+        except (OSError, ValueError) as exc:
+            logger.warning("Could not load font %s: %s", candidate, exc)
+            continue
+        _FONT_PATH = str(candidate)
+        return _FONT_PATH
     return None
 
 
 def _parse_rgb(value: str) -> tuple[int, int, int] | None:
-    if not COLOR_PATTERN.fullmatch(value or ""):
+    if not isinstance(value, str) or not COLOR_PATTERN.fullmatch(value):
         return None
     return tuple(int(value[index:index + 2], 16) for index in (1, 3, 5))
 
@@ -72,6 +95,10 @@ def _pixel_box(box: list, width: int, height: int) -> tuple[int, int, int, int] 
         ymin, xmin, ymax, xmax = [max(0, min(1000, int(value))) for value in box]
     except (TypeError, ValueError, OverflowError):
         return None
+    if ymin > ymax:
+        ymin, ymax = ymax, ymin
+    if xmin > xmax:
+        xmin, xmax = xmax, xmin
     x1, y1 = int(xmin * width / 1000), int(ymin * height / 1000)
     x2, y2 = int(xmax * width / 1000), int(ymax * height / 1000)
     if x2 - x1 < 8 or y2 - y1 < 8:
@@ -104,11 +131,63 @@ def _box_fits_polygon(
 ) -> bool:
     x1, y1, x2, y2 = bounds
     contour = np.asarray(polygon, dtype=np.int32).reshape((-1, 1, 2))
-    margin = max(2, min(x2 - x1, y2 - y1) * 0.05)
     return all(
-        cv2.pointPolygonTest(contour, (float(x), float(y)), True) >= margin
-        for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
+        cv2.pointPolygonTest(contour, (float(x), float(y)), False) >= 0
+        for x, y in ((x1 + 1, y1 + 1), (x2 - 2, y1 + 1), (x2 - 2, y2 - 2), (x1 + 1, y2 - 2))
     )
+
+
+def _hex_color(color: tuple[int, int, int]) -> str:
+    return "#{:02X}{:02X}{:02X}".format(*color)
+
+
+def _contrast_color(background: tuple[int, int, int]) -> tuple[int, int, int]:
+    luminance = sum(channel * weight for channel, weight in zip(background, (0.299, 0.587, 0.114)))
+    return (0, 0, 0) if luminance >= 128 else (255, 255, 255)
+
+
+def _normalize_bubble_colors(bubble: dict) -> dict:
+    normalized = dict(bubble)
+    white = (255, 255, 255)
+    black = (0, 0, 0)
+    background = _parse_rgb(bubble.get("bg_color_hex")) or white
+    text = _parse_rgb(bubble.get("text_color_hex")) or black
+    if background == text or np.linalg.norm(np.subtract(background, text)) < 40:
+        background, text = white, black
+
+    source_text = _parse_rgb(bubble.get("source_text_color_hex"))
+    if source_text is None or np.linalg.norm(np.subtract(source_text, background)) < 40:
+        source_text = _contrast_color(background)
+    outline = _parse_rgb(bubble.get("source_outline_color_hex")) or background
+    normalized["bg_color_hex"] = _hex_color(background)
+    normalized["text_color_hex"] = _hex_color(text)
+    normalized["source_text_color_hex"] = _hex_color(source_text)
+    normalized["source_outline_color_hex"] = _hex_color(outline)
+    return normalized
+
+
+def _log_bubble(
+    index: int,
+    bubble: object,
+    status: str,
+    font_path: str | None,
+    level: int = logging.INFO,
+) -> None:
+    if isinstance(bubble, dict):
+        logger.log(
+            level,
+            "Bubble %d %s: box_2d=%r bg_color_hex=%r text_color_hex=%r "
+            "translated_text=%r font_path=%r",
+            index,
+            status,
+            bubble.get("box_2d"),
+            bubble.get("bg_color_hex"),
+            bubble.get("text_color_hex"),
+            bubble.get("translated_text"),
+            font_path,
+        )
+    else:
+        logger.log(level, "Bubble %d %s: value=%r font_path=%r", index, status, bubble, font_path)
 
 
 def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image, str]:
@@ -258,84 +337,138 @@ def render_translated_image(
     font_path = _font_path()
     if bubbles and (font_path is None or not Path(font_path).is_file()):
         raise FileNotFoundError(
-            "No Vietnamese .ttf font found; add a font to backend/fonts or install a system font"
+            "No usable Vietnamese .ttf font found. Add "
+            "backend/fonts/BeVietnamPro-Regular.ttf or install DejaVu Sans/Noto Sans."
         )
     if font_path:
         logger.info("Using typesetting font: %s", font_path)
 
     metrics = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-    layouts: dict[int, TextLayout] = {}
     skipped_geometry = 0
     skipped_colors = 0
     skipped_font_fit = 0
-    for index, bubble in enumerate(bubbles):
-        if font_path is None:
-            break
-        layout, status = _layout_text(bubble, output.size, font_path, metrics)
-        if layout is not None:
-            layouts[index] = layout
-        elif status == "invalid_geometry":
-            skipped_geometry += 1
-        elif status == "invalid_colors":
-            skipped_colors += 1
-        elif status == "font_does_not_fit":
-            skipped_font_fit += 1
-
-    ready_to_draw: dict[int, TextLayout] = {}
     inpainted_count = 0
     skipped_ink_masks = 0
-    for index, layout in layouts.items():
-        output, status = _erase_original_text(output, bubbles[index])
-        if status == "inpainted":
-            ready_to_draw[index] = layout
-            inpainted_count += 1
-        elif status == "no_ink_detected":
-            ready_to_draw[index] = layout
-        elif status == "invalid_geometry":
+    inpaint_skipped_geometry = 0
+    inpaint_errors = 0
+    draw_errors = 0
+    layout_errors = 0
+    drawn_count = 0
+    for index, bubble in enumerate(bubbles, start=1):
+        if not isinstance(bubble, dict):
             skipped_geometry += 1
-        elif status == "invalid_colors":
-            skipped_colors += 1
-        else:
-            skipped_ink_masks += 1
+            _log_bubble(index, bubble, "skipped: bubble must be an object", font_path, logging.WARNING)
+            continue
 
-    for index, layout in ready_to_draw.items():
-        x1, y1, x2, y2 = layout.bounds
-        total_height = layout.line_height * len(layout.lines)
-        y = y1 + (y2 - y1 - total_height) // 2
-        text_layer = Image.new("RGBA", output.size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(text_layer)
-        for line in layout.lines:
-            line_width = draw.textlength(line, font=layout.font)
-            draw.text(
-                (x1 + (x2 - x1 - line_width) / 2, y),
-                line,
-                font=layout.font,
-                fill=layout.color,
+        normalized = _normalize_bubble_colors(bubble)
+        if (
+            normalized["bg_color_hex"] != bubble.get("bg_color_hex")
+            or normalized["text_color_hex"] != bubble.get("text_color_hex")
+            or normalized["source_text_color_hex"] != bubble.get("source_text_color_hex")
+            or normalized["source_outline_color_hex"] != bubble.get("source_outline_color_hex")
+        ):
+            logger.info(
+                "Bubble %d color fallback: bg_color_hex=%r->%r text_color_hex=%r->%r "
+                "source_text_color_hex=%r->%r source_outline_color_hex=%r->%r",
+                index,
+                bubble.get("bg_color_hex"),
+                normalized["bg_color_hex"],
+                bubble.get("text_color_hex"),
+                normalized["text_color_hex"],
+                bubble.get("source_text_color_hex"),
+                normalized["source_text_color_hex"],
+                bubble.get("source_outline_color_hex"),
+                normalized["source_outline_color_hex"],
             )
-            y += layout.line_height
-        text_layer.putalpha(
-            ImageChops.multiply(
-                text_layer.getchannel("A"),
-                _bubble_mask(output.size, layout.polygon),
+        try:
+            layout, layout_status = _layout_text(normalized, output.size, font_path or "", metrics)
+        except Exception:
+            layout_errors += 1
+            logger.exception("Bubble %d layout failed", index)
+            _log_bubble(index, bubble, "skipped: layout exception", font_path, logging.ERROR)
+            continue
+        if layout is None:
+            if layout_status == "invalid_geometry":
+                skipped_geometry += 1
+            elif layout_status == "invalid_colors":
+                skipped_colors += 1
+            elif layout_status == "font_does_not_fit":
+                skipped_font_fit += 1
+            _log_bubble(
+                index,
+                bubble,
+                f"skipped: {layout_status}",
+                font_path,
+                logging.WARNING,
             )
-        )
-        output = Image.alpha_composite(output.convert("RGBA"), text_layer).convert("RGB")
+            continue
+
+        inpaint_status = "not_attempted"
+        try:
+            output, inpaint_status = _erase_original_text(output, normalized)
+            if inpaint_status == "inpainted":
+                inpainted_count += 1
+            elif inpaint_status == "invalid_geometry":
+                inpaint_skipped_geometry += 1
+            elif inpaint_status == "empty_ink_mask":
+                skipped_ink_masks += 1
+        except Exception as exc:
+            inpaint_status = f"error:{type(exc).__name__}"
+            inpaint_errors += 1
+            logger.exception("Bubble %d original-text inpainting failed", index)
+
+        try:
+            x1, y1, x2, y2 = layout.bounds
+            total_height = layout.line_height * len(layout.lines)
+            y = y1 + (y2 - y1 - total_height) // 2
+            text_layer = Image.new("RGBA", output.size, (0, 0, 0, 0))
+            draw = ImageDraw.Draw(text_layer)
+            for line in layout.lines:
+                line_width = draw.textlength(line, font=layout.font)
+                draw.text(
+                    (x1 + (x2 - x1 - line_width) / 2, y),
+                    line,
+                    font=layout.font,
+                    fill=layout.color,
+                )
+                y += layout.line_height
+            text_layer.putalpha(
+                ImageChops.multiply(
+                    text_layer.getchannel("A"),
+                    _bubble_mask(output.size, layout.polygon),
+                )
+            )
+            if text_layer.getchannel("A").getbbox() is None:
+                raise ValueError("Translated text was fully clipped by its placement polygon")
+            output = Image.alpha_composite(output.convert("RGBA"), text_layer).convert("RGB")
+            drawn_count += 1
+            _log_bubble(index, bubble, f"drawn; inpaint={inpaint_status}", font_path)
+        except Exception:
+            draw_errors += 1
+            logger.exception("Bubble %d text drawing failed", index)
+            _log_bubble(index, bubble, "skipped: draw exception", font_path, logging.ERROR)
 
     result = io.BytesIO()
     output.save(result, format="PNG")
     stats = RenderStats(
         detected_bubbles=len(bubbles),
         inpainted_bubbles=inpainted_count,
-        drawn_bubbles=len(ready_to_draw),
+        drawn_bubbles=drawn_count,
         skipped_geometry=skipped_geometry,
         skipped_colors=skipped_colors,
         skipped_ink_masks=skipped_ink_masks,
         skipped_font_fit=skipped_font_fit,
         font_path=font_path,
+        inpaint_skipped_geometry=inpaint_skipped_geometry,
+        inpaint_errors=inpaint_errors,
+        draw_errors=draw_errors,
+        layout_errors=layout_errors,
     )
     logger.info(
         "Rendered image %dx%d: detected=%d inpainted=%d drawn=%d skipped_geometry=%d "
-        "skipped_colors=%d skipped_ink_masks=%d skipped_font_fit=%d",
+        "skipped_colors=%d skipped_ink_masks=%d skipped_font_fit=%d "
+        "inpaint_skipped_geometry=%d inpaint_errors=%d draw_errors=%d layout_errors=%d "
+        "font_path=%r",
         width,
         height,
         stats.detected_bubbles,
@@ -345,5 +478,10 @@ def render_translated_image(
         stats.skipped_colors,
         stats.skipped_ink_masks,
         stats.skipped_font_fit,
+        stats.inpaint_skipped_geometry,
+        stats.inpaint_errors,
+        stats.draw_errors,
+        stats.layout_errors,
+        stats.font_path,
     )
     return result.getvalue(), stats

@@ -108,17 +108,45 @@ async def translate(request: TranslateRequest):
         if not isinstance(detected_bubbles, list):
             raise ValueError("Gemini response does not contain a bubbles list")
         logger.info("Gemini returned %d bubbles", len(detected_bubbles))
-        bubbles = [
-            bubble for bubble in detected_bubbles
-            if (request.translate_sfx or not bubble.get("is_sfx"))
-            and str(bubble.get("original_text", "")).strip()
-            and str(bubble.get("translated_text", "")).strip()
-        ]
+        bubbles = []
+        for index, bubble in enumerate(detected_bubbles, start=1):
+            if not isinstance(bubble, dict):
+                logger.warning(
+                    "Gemini bubble %d skipped before rendering: value=%r reason=not_an_object",
+                    index,
+                    bubble,
+                )
+                continue
+            if bubble.get("is_sfx") and not request.translate_sfx:
+                reason = "SFX translation disabled"
+            elif not str(bubble.get("original_text", "")).strip():
+                reason = "original_text is empty"
+            elif not str(bubble.get("translated_text", "")).strip():
+                reason = "translated_text is empty"
+            else:
+                bubbles.append(bubble)
+                continue
+            logger.info(
+                "Gemini bubble %d skipped before rendering: reason=%s id=%r box_2d=%r "
+                "bg_color_hex=%r text_color_hex=%r translated_text=%r",
+                index,
+                reason,
+                bubble.get("id"),
+                bubble.get("box_2d"),
+                bubble.get("bg_color_hex"),
+                bubble.get("text_color_hex"),
+                bubble.get("translated_text"),
+            )
         logger.info(
             "Bubbles retained for rendering: %d of %d",
             len(bubbles),
             len(detected_bubbles),
         )
+        if not bubbles:
+            raise ValueError(
+                f"No translatable bubbles remained after filtering; "
+                f"Gemini detected {len(detected_bubbles)}."
+            )
         rendered, render_stats = await asyncio.to_thread(
             render_translated_image,
             image_bytes,
@@ -126,8 +154,8 @@ async def translate(request: TranslateRequest):
         )
         if render_stats.drawn_bubbles == 0:
             raise ValueError(
-                "No translated text was rendered. Check the renderer stats for invalid "
-                "geometry, source-text colors, or a missing font."
+                "No translated text was rendered. "
+                f"Renderer stats: {render_stats!r}"
             )
         if not rendered.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("Image renderer did not produce a valid PNG")

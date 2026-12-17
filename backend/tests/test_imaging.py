@@ -4,7 +4,7 @@ import unittest
 
 from PIL import Image, ImageDraw
 
-from app.imaging import render_translated_image
+from app.imaging import _font_path, _normalize_bubble_colors, _pixel_box, render_translated_image
 
 
 def rectangle_polygon(ymin: int, xmin: int, ymax: int, xmax: int) -> list[list[int]]:
@@ -24,6 +24,49 @@ def ellipse_polygon(ymin: int, xmin: int, ymax: int, xmax: int, points: int = 32
 
 
 class ImageRenderingTests(unittest.TestCase):
+    def test_pixel_box_clamps_and_swaps_normalized_coordinates(self):
+        self.assertEqual(_pixel_box([800, 1100, -100, -50], 100, 200), (0, 0, 100, 160))
+
+    def test_color_fallback_and_invalid_bubble_do_not_block_other_bubbles(self):
+        source = io.BytesIO()
+        Image.new("RGB", (120, 80), "#b0b0b0").save(source, format="PNG")
+        valid_bubble = {
+            "box_2d": [600, 600, 400, 400],
+            "placement_box_2d": [700, 700, 300, 300],
+            "placement_polygon_2d": rectangle_polygon(300, 300, 700, 700),
+            "translated_text": "Tiếng Việt",
+            "bg_color_hex": "#000000",
+            "text_color_hex": "#000000",
+        }
+        normalized = _normalize_bubble_colors(valid_bubble)
+        self.assertEqual(normalized["bg_color_hex"], "#FFFFFF")
+        self.assertEqual(normalized["text_color_hex"], "#000000")
+
+        with self.assertLogs("app.imaging", level="INFO") as captured:
+            result, stats = render_translated_image(
+                source.getvalue(),
+                [
+                    {
+                        **valid_bubble,
+                        "placement_box_2d": [500, 300, 500, 700],
+                    },
+                    valid_bubble,
+                ],
+            )
+
+        self.assertTrue(_font_path())
+        self.assertEqual(stats.drawn_bubbles, 1)
+        self.assertEqual(stats.skipped_geometry, 1)
+        logs = "\n".join(captured.output)
+        self.assertIn("skipped: invalid_geometry", logs)
+        self.assertIn("box_2d=", logs)
+        self.assertIn("bg_color_hex=", logs)
+        self.assertIn("text_color_hex=", logs)
+        self.assertIn("translated_text=", logs)
+        self.assertIn("font_path=", logs)
+        with Image.open(io.BytesIO(result)) as rendered:
+            self.assertNotEqual(rendered.tobytes(), Image.new("RGB", (120, 80), "#b0b0b0").tobytes())
+
     def test_removes_original_text_without_replacing_bubble_background(self):
         source = io.BytesIO()
         base = Image.new("RGB", (160, 100))
