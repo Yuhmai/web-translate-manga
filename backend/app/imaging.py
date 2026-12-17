@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
-from app.config import FONT_DIR
+from app.config import DEBUG_DRAW_BOXES, FONT_DIR
 
 logger = logging.getLogger(__name__)
 COLOR_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -229,7 +229,7 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image,
         return image, "invalid_colors"
 
     x1, y1, x2, y2 = text_bounds
-    padding_x, padding_y = max(1, (x2 - x1) // 10), max(1, (y2 - y1) // 10)
+    padding_x, padding_y = max(1, (x2 - x1) // 20), max(1, (y2 - y1) // 20)
     x1, y1 = max(0, x1 - padding_x), max(0, y1 - padding_y)
     x2, y2 = min(width, x2 + padding_x), min(height, y2 + padding_y)
     source = np.asarray(image)
@@ -340,7 +340,13 @@ def _layout_text(
         anchor_x = (source_bounds[0] + source_bounds[2]) / 2
         anchor_y = (source_bounds[1] + source_bounds[3]) / 2
         if cv2.pointPolygonTest(contour, (anchor_x, anchor_y), False) < 0:
-            anchor_x = (bounds[0] + bounds[2]) / 2
+            logger.warning(
+                "Bubble id=%r source center (%0.1f,%0.1f) lies outside placement polygon; "
+                "retain raw X center, using placement Y center and polygon clipping",
+                bubble.get("id"),
+                anchor_x,
+                anchor_y,
+            )
             anchor_y = (bounds[1] + bounds[3]) / 2
     else:
         anchor_x = (bounds[0] + bounds[2]) / 2
@@ -417,9 +423,11 @@ def render_translated_image(
 
         box_pixels = _pixel_box(bubble.get("box_2d", []), width, height)
         placement_pixels = _pixel_box(bubble.get("placement_box_2d", []), width, height)
+        polygon_pixels = _pixel_polygon(bubble.get("placement_polygon_2d", []), width, height)
         logger.info(
             "Bubble %d coordinates: image=%dx%d box_2d_raw=%r box_2d_pixels=%r "
-            "placement_box_raw=%r placement_box_pixels=%r",
+            "placement_box_raw=%r placement_box_pixels=%r placement_polygon_raw=%r "
+            "placement_polygon_bounds_pixels=%r",
             index,
             width,
             height,
@@ -427,6 +435,8 @@ def render_translated_image(
             box_pixels,
             bubble.get("placement_box_2d"),
             placement_pixels,
+            bubble.get("placement_polygon_2d"),
+            _polygon_bounds(polygon_pixels) if polygon_pixels else None,
         )
         normalized = _normalize_bubble_colors(bubble)
         if (
@@ -470,6 +480,15 @@ def render_translated_image(
                 logging.WARNING,
             )
             continue
+        logger.info(
+            "Bubble %d layout pixels: source_box=%r placement_box=%r "
+            "polygon_bounds=%r draw_bounds=%r",
+            index,
+            box_pixels,
+            placement_pixels,
+            _polygon_bounds(layout.polygon),
+            layout.bounds,
+        )
 
         inpaint_status = "not_attempted"
         try:
@@ -515,6 +534,29 @@ def render_translated_image(
             draw_errors += 1
             logger.exception("Bubble %d text drawing failed", index)
             _log_bubble(index, bubble, "skipped: draw exception", font_path, logging.ERROR)
+
+    if DEBUG_DRAW_BOXES:
+        debug_draw = ImageDraw.Draw(output)
+        line_width = max(1, min(4, round(min(width, height) / 400)))
+        for index, bubble in enumerate(bubbles, start=1):
+            if not isinstance(bubble, dict):
+                continue
+            bounds = _pixel_box(bubble.get("box_2d", []), width, height)
+            if bounds is None:
+                _log_bubble(index, bubble, "debug box skipped: invalid box_2d", font_path, logging.WARNING)
+                continue
+            x1, y1, x2, y2 = bounds
+            debug_draw.rectangle(
+                (x1, y1, max(x1, x2 - 1), max(y1, y2 - 1)),
+                outline=(255, 0, 0),
+                width=line_width,
+            )
+            logger.info(
+                "DEBUG_DRAW_BOXES bubble=%d box_2d_raw=%r box_2d_pixels=%r",
+                index,
+                bubble.get("box_2d"),
+                bounds,
+            )
 
     result = io.BytesIO()
     output.save(result, format="PNG")

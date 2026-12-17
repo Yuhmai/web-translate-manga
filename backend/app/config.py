@@ -21,6 +21,12 @@ FRONTEND_ORIGIN = os.getenv(
     "https://web-translate-manga.onrender.com",
 ).strip()
 FONT_DIR = BACKEND_DIR / "fonts"
+DEBUG_DRAW_BOXES = os.getenv("DEBUG_DRAW_BOXES", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_PAGE_BYTES = 8 * 1024 * 1024
 MAX_CHAPTER_IMAGES = 100

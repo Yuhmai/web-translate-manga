@@ -1,6 +1,7 @@
 import io
 import math
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -68,6 +69,42 @@ class ImageRenderingTests(unittest.TestCase):
         self.assertEqual(stats.skipped_geometry, 0)
         with Image.open(io.BytesIO(result)) as rendered:
             self.assertNotEqual(rendered.tobytes(), Image.new("RGB", (120, 200), "#FFFFFF").tobytes())
+
+    def test_outside_placement_polygon_does_not_replace_source_x_anchor(self):
+        bubble = {
+            "box_2d": [400, 200, 600, 400],
+            "placement_box_2d": [200, 400, 800, 600],
+            "placement_polygon_2d": rectangle_polygon(100, 400, 900, 800),
+            "translated_text": "Tiếng Việt",
+            "bg_color_hex": "#FFFFFF",
+            "text_color_hex": "#000000",
+        }
+        metrics = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+
+        layout, _ = _layout_text(bubble, (200, 100), _font_path(), metrics)
+
+        self.assertIsNotNone(layout)
+        self.assertAlmostEqual((layout.bounds[0] + layout.bounds[2]) / 2, 100, delta=1)
+
+    def test_debug_draw_boxes_adds_red_outline_at_normalized_box(self):
+        source = io.BytesIO()
+        original = Image.new("RGB", (100, 100), "#FFFFFF")
+        original.save(source, format="PNG")
+        bubble = {
+            "box_2d": [100, 100, 900, 900],
+            "placement_box_2d": [200, 200, 800, 800],
+            "placement_polygon_2d": rectangle_polygon(200, 200, 800, 800),
+            "translated_text": "OK",
+            "bg_color_hex": "#FFFFFF",
+            "text_color_hex": "#000000",
+        }
+
+        with patch("app.imaging.DEBUG_DRAW_BOXES", True):
+            result, stats = render_translated_image(source.getvalue(), [bubble])
+
+        self.assertEqual(stats.drawn_bubbles, 1)
+        with Image.open(io.BytesIO(result)) as rendered:
+            self.assertEqual(rendered.getpixel((10, 10)), (255, 0, 0))
 
     def test_color_fallback_and_invalid_bubble_do_not_block_other_bubbles(self):
         source = io.BytesIO()
