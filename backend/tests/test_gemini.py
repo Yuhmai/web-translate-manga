@@ -33,15 +33,21 @@ class GeminiRetryTests(unittest.TestCase):
             patch("app.gemini.GEMINI_API_KEY", "test-key"),
             patch("app.gemini.genai.Client", return_value=client),
         ):
-            analyze_page(
-                b"image-bytes",
-                "image/png",
-                source_lang="Japanese",
-                translate_sfx=True,
-                glossary="主人公 = nhân vật chính",
-            )
+            with self.assertLogs("app.gemini", level="INFO") as captured:
+                analyze_page(
+                    b"image-bytes",
+                    "image/png",
+                    source_lang="Japanese",
+                    translate_sfx=True,
+                    glossary="主人公 = nhân vật chính",
+                )
             analyze_page(b"image-bytes", "image/png")
 
+        prompt = models.requests[0]["contents"][0]
+        self.assertIn("image_width", prompt)
+        self.assertIn("đối chiếu trực quan", prompt)
+        self.assertIn("không được lấn sang mặt nhân vật", prompt)
+        self.assertIn("completed using model", "\n".join(captured.output))
         enabled_context = models.requests[0]["contents"][1]
         self.assertIn("Ngôn ngữ nguồn: Japanese", enabled_context)
         self.assertIn("Dịch SFX: Có", enabled_context)
