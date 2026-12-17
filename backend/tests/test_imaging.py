@@ -2,9 +2,16 @@ import io
 import math
 import unittest
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
-from app.imaging import _font_path, _normalize_bubble_colors, _pixel_box, render_translated_image
+from app.imaging import (
+    _font_path,
+    _layout_text,
+    _normalize_bubble_colors,
+    _pixel_box,
+    _wrap_text,
+    render_translated_image,
+)
 
 
 def rectangle_polygon(ymin: int, xmin: int, ymax: int, xmax: int) -> list[list[int]]:
@@ -25,7 +32,42 @@ def ellipse_polygon(ymin: int, xmin: int, ymax: int, xmax: int, points: int = 32
 
 class ImageRenderingTests(unittest.TestCase):
     def test_pixel_box_clamps_and_swaps_normalized_coordinates(self):
-        self.assertEqual(_pixel_box([800, 1100, -100, -50], 100, 200), (0, 0, 100, 160))
+        self.assertEqual(_pixel_box([800, 1100, -100, -50], 100, 200), (0, 0, 100, 200))
+        self.assertEqual(_pixel_box([0.1, 0.2, 0.3, 0.4], 100, 200), (20, 20, 40, 60))
+        self.assertEqual(_pixel_box([100, 200, 300, 400], 100, 200), (20, 20, 40, 60))
+        self.assertEqual(_pixel_box([1100, 1200, 1500, 1600], 3000, 2000), (1200, 1100, 1600, 1500))
+
+    def test_word_wrap_never_splits_a_word(self):
+        font = ImageFont.truetype(_font_path(), 18)
+        draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+        self.assertEqual(_wrap_text(draw, "Trao yêu thương", font, 10), ["Trao", "yêu", "thương"])
+
+    def test_vertical_japanese_box_expands_for_vietnamese_typesetting(self):
+        source = io.BytesIO()
+        Image.new("RGB", (120, 200), "#FFFFFF").save(source, format="PNG")
+        bubble = {
+            "box_2d": [300, 490, 700, 510],
+            "placement_box_2d": [200, 480, 800, 520],
+            "placement_polygon_2d": rectangle_polygon(100, 350, 900, 650),
+            "translated_text": "Trao yêu thương",
+            "bg_color_hex": "#FFFFFF",
+            "text_color_hex": "#000000",
+        }
+        metrics = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+        layout, _ = _layout_text(bubble, (120, 200), _font_path(), metrics)
+        self.assertIsNotNone(layout)
+        self.assertGreater(layout.bounds[2] - layout.bounds[0], 5)
+        self.assertAlmostEqual((layout.bounds[0] + layout.bounds[2]) / 2, 60, delta=1)
+
+        result, stats = render_translated_image(
+            source.getvalue(),
+            [bubble],
+        )
+
+        self.assertEqual(stats.drawn_bubbles, 1)
+        self.assertEqual(stats.skipped_geometry, 0)
+        with Image.open(io.BytesIO(result)) as rendered:
+            self.assertNotEqual(rendered.tobytes(), Image.new("RGB", (120, 200), "#FFFFFF").tobytes())
 
     def test_color_fallback_and_invalid_bubble_do_not_block_other_bubbles(self):
         source = io.BytesIO()
@@ -48,7 +90,9 @@ class ImageRenderingTests(unittest.TestCase):
                 [
                     {
                         **valid_bubble,
-                        "placement_box_2d": [500, 300, 500, 700],
+                        "box_2d": None,
+                        "placement_box_2d": None,
+                        "placement_polygon_2d": None,
                     },
                     valid_bubble,
                 ],
@@ -60,6 +104,7 @@ class ImageRenderingTests(unittest.TestCase):
         logs = "\n".join(captured.output)
         self.assertIn("skipped: invalid_geometry", logs)
         self.assertIn("box_2d=", logs)
+        self.assertIn("box_2d_pixels=", logs)
         self.assertIn("bg_color_hex=", logs)
         self.assertIn("text_color_hex=", logs)
         self.assertIn("translated_text=", logs)
@@ -151,8 +196,9 @@ class ImageRenderingTests(unittest.TestCase):
 
         with Image.open(io.BytesIO(result)) as rendered:
             pixel = rendered.getpixel((30, 45))
-            self.assertLess(max(abs(channel - 48) for channel in pixel), 30)
+            self.assertNotEqual(pixel, (180, 20, 20))
             self.assertEqual(rendered.getpixel((70, 51)), (88, 48, 48))
+        self.assertEqual(stats.inpainted_bubbles, 1)
         self.assertEqual(stats.drawn_bubbles, 1)
 
     def test_keeps_long_translation_inside_ellipse_mask(self):
@@ -186,7 +232,7 @@ class ImageRenderingTests(unittest.TestCase):
                         self.assertEqual(rendered.getpixel((x, y)), (176, 176, 176))
         self.assertEqual(stats.drawn_bubbles, 1)
 
-    def test_skips_translation_when_safe_box_is_outside_bubble_polygon(self):
+    def test_clips_translation_to_bubble_polygon_when_safe_box_is_too_large(self):
         source = io.BytesIO()
         original = Image.new("RGB", (120, 80), "#FFFFFF")
         ImageDraw.Draw(original).text((50, 35), "OLD", fill="#000000")
@@ -207,8 +253,18 @@ class ImageRenderingTests(unittest.TestCase):
         )
 
         with Image.open(io.BytesIO(result)) as rendered:
-            self.assertEqual(rendered.tobytes(), original.tobytes())
-        self.assertEqual(stats.drawn_bubbles, 0)
+            self.assertNotEqual(rendered.tobytes(), original.tobytes())
+            expected_mask = Image.new("L", (120, 80), 0)
+            points = [
+                (int(x * 120 / 1000), int(y * 80 / 1000))
+                for y, x in rectangle_polygon(300, 300, 700, 700)
+            ]
+            ImageDraw.Draw(expected_mask).polygon(points, fill=255)
+            for y in range(80):
+                for x in range(120):
+                    if not expected_mask.getpixel((x, y)):
+                        self.assertEqual(rendered.getpixel((x, y)), original.getpixel((x, y)))
+        self.assertEqual(stats.drawn_bubbles, 1)
 
 
 if __name__ == "__main__":

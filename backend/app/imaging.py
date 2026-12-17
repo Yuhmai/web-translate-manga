@@ -41,6 +41,23 @@ class TextLayout:
     color: tuple[int, int, int]
 
 
+def _coordinate_mode(values: list[float]) -> str:
+    maximum = max(values)
+    if maximum <= 1.0:
+        return "unit"
+    if maximum <= 1000.0:
+        return "normalized"
+    return "pixels"
+
+
+def _to_pixel(value: float, size: int, mode: str) -> int:
+    if mode == "unit":
+        value *= size
+    elif mode == "normalized":
+        value = value / 1000.0 * size
+    return max(0, min(size, int(value)))
+
+
 def _font_path() -> str | None:
     global _FONT_PATH
     if _FONT_PATH and Path(_FONT_PATH).is_file():
@@ -92,49 +109,49 @@ def _pixel_box(box: list, width: int, height: int) -> tuple[int, int, int, int] 
     if not isinstance(box, (list, tuple)) or len(box) != 4:
         return None
     try:
-        ymin, xmin, ymax, xmax = [max(0, min(1000, int(value))) for value in box]
+        ymin, xmin, ymax, xmax = [float(value) for value in box]
     except (TypeError, ValueError, OverflowError):
         return None
-    if ymin > ymax:
-        ymin, ymax = ymax, ymin
-    if xmin > xmax:
-        xmin, xmax = xmax, xmin
-    x1, y1 = int(xmin * width / 1000), int(ymin * height / 1000)
-    x2, y2 = int(xmax * width / 1000), int(ymax * height / 1000)
-    if x2 - x1 < 8 or y2 - y1 < 8:
+    if not all(np.isfinite(value) for value in (ymin, xmin, ymax, xmax)):
         return None
-    return x1, y1, min(width, x2), min(height, y2)
+    mode = _coordinate_mode([ymin, xmin, ymax, xmax])
+    x1, y1 = _to_pixel(xmin, width, mode), _to_pixel(ymin, height, mode)
+    x2, y2 = _to_pixel(xmax, width, mode), _to_pixel(ymax, height, mode)
+    x1, x2 = min(x1, x2), max(x1, x2)
+    y1, y2 = min(y1, y2), max(y1, y2)
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return x1, y1, x2, y2
 
 
 def _pixel_polygon(polygon: list, width: int, height: int) -> list[tuple[int, int]] | None:
     if not isinstance(polygon, (list, tuple)) or not 4 <= len(polygon) <= 64:
         return None
-    points = []
+    coordinates = []
     try:
         for point in polygon:
             if not isinstance(point, (list, tuple)) or len(point) != 2:
                 return None
-            y, x = [max(0, min(1000, int(value))) for value in point]
-            points.append(
-                (min(width - 1, int(x * width / 1000)), min(height - 1, int(y * height / 1000)))
-            )
+            y, x = [float(value) for value in point]
+            if not np.isfinite(y) or not np.isfinite(x):
+                return None
+            coordinates.extend((y, x))
     except (TypeError, ValueError, OverflowError):
         return None
-    if len(set(points)) < 3 or abs(cv2.contourArea(np.asarray(points, dtype=np.float32))) < 16:
+    mode = _coordinate_mode(coordinates)
+    points = []
+    for index in range(0, len(coordinates), 2):
+        y, x = coordinates[index:index + 2]
+        points.append((_to_pixel(x, width, mode), _to_pixel(y, height, mode)))
+    if len(set(points)) < 3 or abs(cv2.contourArea(np.asarray(points, dtype=np.float32))) < 1:
         return None
     return points
 
 
-def _box_fits_polygon(
-    bounds: tuple[int, int, int, int],
-    polygon: list[tuple[int, int]],
-) -> bool:
-    x1, y1, x2, y2 = bounds
-    contour = np.asarray(polygon, dtype=np.int32).reshape((-1, 1, 2))
-    return all(
-        cv2.pointPolygonTest(contour, (float(x), float(y)), False) >= 0
-        for x, y in ((x1 + 1, y1 + 1), (x2 - 2, y1 + 1), (x2 - 2, y2 - 2), (x1 + 1, y2 - 2))
-    )
+def _polygon_bounds(polygon: list[tuple[int, int]]) -> tuple[int, int, int, int]:
+    xs = [point[0] for point in polygon]
+    ys = [point[1] for point in polygon]
+    return min(xs), min(ys), max(xs) + 1, max(ys) + 1
 
 
 def _hex_color(color: tuple[int, int, int]) -> str:
@@ -202,7 +219,6 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image,
         text_bounds is None
         or safe_bounds is None
         or polygon is None
-        or not _box_fits_polygon(safe_bounds, polygon)
     ):
         return image, "invalid_geometry"
     if (
@@ -278,14 +294,8 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, 
             if draw.textlength(word, font=font) <= max_width:
                 current = word
                 continue
+            lines.append(word)
             current = ""
-            for character in word:
-                candidate = current + character
-                if current and draw.textlength(candidate, font=font) > max_width:
-                    lines.append(current)
-                    current = character
-                else:
-                    current = candidate
         if current:
             lines.append(current)
     return lines
@@ -298,18 +308,63 @@ def _layout_text(
     metrics: ImageDraw.ImageDraw,
 ) -> tuple[TextLayout | None, str]:
     width, height = image_size
-    bounds = _pixel_box(bubble.get("placement_box_2d", []), width, height)
+    safe_bounds = _pixel_box(bubble.get("placement_box_2d", []), width, height)
+    source_bounds = _pixel_box(bubble.get("box_2d", []), width, height)
+    if safe_bounds is None:
+        safe_bounds = source_bounds
     polygon = _pixel_polygon(bubble.get("placement_polygon_2d", []), width, height)
     text = str(bubble.get("translated_text", "")).strip()
     color = _parse_rgb(bubble.get("text_color_hex", ""))
     if not text:
         return None, "empty_text"
-    if bounds is None or polygon is None or not _box_fits_polygon(bounds, polygon):
-        return None, "invalid_geometry"
+    if polygon is None and safe_bounds is not None:
+        x1, y1, x2, y2 = safe_bounds
+        polygon = [(x1, y1), (x2 - 1, y1), (x2 - 1, y2 - 1), (x1, y2 - 1)]
+    if polygon is None:
+        return None, "invalid_geometry: missing usable placement polygon and box"
     if color is None:
         return None, "invalid_colors"
 
-    x1, y1, x2, y2 = bounds
+    polygon_box = _polygon_bounds(polygon)
+    if safe_bounds is None:
+        bounds = polygon_box
+    else:
+        x1 = max(safe_bounds[0], polygon_box[0])
+        y1 = max(safe_bounds[1], polygon_box[1])
+        x2 = min(safe_bounds[2], polygon_box[2])
+        y2 = min(safe_bounds[3], polygon_box[3])
+        bounds = (x1, y1, x2, y2) if x2 > x1 and y2 > y1 else polygon_box
+
+    contour = np.asarray(polygon, dtype=np.int32).reshape((-1, 1, 2))
+    if source_bounds is not None:
+        anchor_x = (source_bounds[0] + source_bounds[2]) / 2
+        anchor_y = (source_bounds[1] + source_bounds[3]) / 2
+        if cv2.pointPolygonTest(contour, (anchor_x, anchor_y), False) < 0:
+            anchor_x = (bounds[0] + bounds[2]) / 2
+            anchor_y = (bounds[1] + bounds[3]) / 2
+    else:
+        anchor_x = (bounds[0] + bounds[2]) / 2
+        anchor_y = (bounds[1] + bounds[3]) / 2
+
+    safe_width = bounds[2] - bounds[0]
+    safe_height = bounds[3] - bounds[1]
+    source_width = source_bounds[2] - source_bounds[0] if source_bounds else safe_width
+    source_height = source_bounds[3] - source_bounds[1] if source_bounds else safe_height
+    polygon_width = polygon_box[2] - polygon_box[0]
+    if source_height > source_width * 2 or safe_height > safe_width * 2:
+        expanded_width = min(
+            polygon_width,
+            max(safe_width * 2, min(96, int(safe_height * 0.8))),
+        )
+    else:
+        expanded_width = min(safe_width, polygon_width)
+    expanded_width = max(1, expanded_width)
+    x1 = max(polygon_box[0], min(polygon_box[2] - expanded_width, int(anchor_x - expanded_width / 2)))
+    x2 = x1 + expanded_width
+    y1 = max(polygon_box[1], min(polygon_box[3] - safe_height, int(anchor_y - safe_height / 2)))
+    y2 = y1 + safe_height
+    bounds = (x1, y1, x2, y2)
+
     inset_x, inset_y = max(2, (x2 - x1) // 20), max(2, (y2 - y1) // 20)
     max_width = max(1, x2 - x1 - 2 * inset_x)
     max_height = max(1, y2 - y1 - 2 * inset_y)
@@ -360,6 +415,19 @@ def render_translated_image(
             _log_bubble(index, bubble, "skipped: bubble must be an object", font_path, logging.WARNING)
             continue
 
+        box_pixels = _pixel_box(bubble.get("box_2d", []), width, height)
+        placement_pixels = _pixel_box(bubble.get("placement_box_2d", []), width, height)
+        logger.info(
+            "Bubble %d coordinates: image=%dx%d box_2d_raw=%r box_2d_pixels=%r "
+            "placement_box_raw=%r placement_box_pixels=%r",
+            index,
+            width,
+            height,
+            bubble.get("box_2d"),
+            box_pixels,
+            bubble.get("placement_box_2d"),
+            placement_pixels,
+        )
         normalized = _normalize_bubble_colors(bubble)
         if (
             normalized["bg_color_hex"] != bubble.get("bg_color_hex")
@@ -388,7 +456,7 @@ def render_translated_image(
             _log_bubble(index, bubble, "skipped: layout exception", font_path, logging.ERROR)
             continue
         if layout is None:
-            if layout_status == "invalid_geometry":
+            if layout_status.startswith("invalid_geometry"):
                 skipped_geometry += 1
             elif layout_status == "invalid_colors":
                 skipped_colors += 1
