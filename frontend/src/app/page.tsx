@@ -16,6 +16,7 @@ type Bubble = {
   is_sfx: boolean;
   bg_color_hex: string;
   text_color_hex: string;
+  text_outline_color_hex: string;
 };
 type PageResult = { bubbles: Bubble[]; image_base64: string; mime_type: string };
 

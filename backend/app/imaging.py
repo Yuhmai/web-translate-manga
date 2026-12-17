@@ -68,6 +68,7 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
     shape = bubble.get("bubble_shape")
     text_color = _parse_rgb(bubble.get("text_color_hex", ""))
     bg_color = _parse_rgb(bubble.get("bg_color_hex", ""))
+    outline_color = _parse_rgb(bubble.get("text_outline_color_hex", ""))
     if (
         text_bounds is None
         or bubble_bounds is None
@@ -82,12 +83,16 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
     x1, y1, x2, y2 = text_bounds
     source = np.asarray(image)
     text_region = source[y1:y2, x1:x2].astype(np.int16)
-    ink_distance = np.linalg.norm(text_region - np.asarray(text_color, dtype=np.int16), axis=2)
+    target_colors = [text_color]
+    if outline_color is not None and np.linalg.norm(np.subtract(outline_color, bg_color)) >= 40:
+        target_colors.append(outline_color)
+    color_distances = [
+        np.linalg.norm(text_region - np.asarray(color, dtype=np.int16), axis=2)
+        for color in target_colors
+    ]
     background_distance = np.linalg.norm(text_region - np.asarray(bg_color, dtype=np.int16), axis=2)
-    estimated_contrast = np.linalg.norm(np.subtract(text_color, bg_color))
-    likely_ink = (background_distance >= 25) & (ink_distance + 12 < background_distance)
-    contrasting_foreground = background_distance >= max(40, estimated_contrast * 0.24)
-    text_mask = (likely_ink | contrasting_foreground).astype(np.uint8)
+    color_match = np.minimum.reduce(color_distances) <= 75
+    text_mask = (color_match & (background_distance >= 35)).astype(np.uint8)
     if not np.any(text_mask):
         return image
 
@@ -197,7 +202,7 @@ def render_translated_image(image_bytes: bytes, bubbles: list[dict]) -> bytes:
         draw = ImageDraw.Draw(text_layer)
         font: ImageFont.ImageFont = ImageFont.load_default()
         lines: list[str] = [text]
-        for size in range(max(9, min(38, max_height)), 7, -1):
+        for size in range(max(9, min(38, max_height)), 0, -1):
             try:
                 font = ImageFont.truetype(font_path, size) if font_path else ImageFont.load_default()
             except OSError:

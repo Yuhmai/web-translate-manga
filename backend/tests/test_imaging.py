@@ -63,23 +63,26 @@ class ImageRenderingTests(unittest.TestCase):
         source = io.BytesIO()
         base = Image.new("RGB", (160, 100), "#303030")
         ImageDraw.Draw(base).text((25, 40), "OLD", fill="#B41414")
+        ImageDraw.Draw(base).rectangle((68, 49, 72, 53), fill="#583030")
         base.save(source, format="PNG")
 
         result = render_translated_image(
             source.getvalue(),
             [{
                 "box_2d": [100, 100, 900, 900],
-                "text_box_2d": [390, 140, 620, 370],
+                "text_box_2d": [390, 140, 620, 500],
                 "bubble_shape": "ellipse",
                 "translated_text": "OK",
                 "bg_color_hex": "#303030",
-                "text_color_hex": "#FFFFFF",
+                "text_color_hex": "#B41414",
+                "text_outline_color_hex": "#FFFFFF",
             }],
         )
 
         with Image.open(io.BytesIO(result)) as rendered:
             pixel = rendered.getpixel((30, 45))
             self.assertLess(max(abs(channel - 48) for channel in pixel), 30)
+            self.assertEqual(rendered.getpixel((70, 51)), (88, 48, 48))
 
     def test_keeps_long_translation_inside_ellipse_mask(self):
         source = io.BytesIO()

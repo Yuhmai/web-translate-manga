@@ -32,10 +32,12 @@ BUBBLE_SCHEMA = {
                     "is_sfx": {"type": "BOOLEAN"},
                     "bg_color_hex": {"type": "STRING"},
                     "text_color_hex": {"type": "STRING"},
+                    "text_outline_color_hex": {"type": "STRING"},
                 },
                 "required": [
                     "id", "box_2d", "text_box_2d", "bubble_shape", "original_text",
                     "translated_text", "is_sfx", "bg_color_hex", "text_color_hex",
+                    "text_outline_color_hex",
                 ],
             },
         }
@@ -46,9 +48,9 @@ BUBBLE_SCHEMA = {
 TRANSLATION_PROMPT = """Chỉ tìm lời thoại hoặc suy nghĩ nằm bên trong bong bóng hội thoại. Bỏ qua hoàn toàn SFX, chữ trang trí, biển hiệu, lời dẫn, chữ trên quần áo/nền và mọi chữ không nằm trong bong bóng thoại.
 Mỗi mục phải tương ứng với đúng một bong bóng có chữ đọc được. Không đoán chữ mờ hoặc không đọc được.
 box_2d là [ymin, xmin, ymax, xmax] chuẩn hóa 0..1000, chỉ bao phần nền bên trong bong bóng dùng để đặt bản dịch; không lấy đuôi, viền hay vùng ngoài.
-text_box_2d là [ymin, xmin, ymax, xmax] bao thật sát toàn bộ nét chữ gốc trong bong bóng, thêm một lề rất nhỏ quanh viền chữ nhưng không bao gồm vùng trống lớn. Renderer chỉ xóa chữ gốc trong vùng này và tự khôi phục nền từ các pixel xung quanh; tuyệt đối không tô một màu lên toàn bộ bong bóng.
+text_box_2d là [ymin, xmin, ymax, xmax] bao trọn TẤT CẢ ký tự gốc, kể cả dấu câu và viền chữ, thêm khoảng đệm khoảng 10% quanh chữ. Không được bỏ sót ký tự ở đầu/cuối hoặc các dòng phía trên/dưới; không mở rộng ra toàn bộ bong bóng.
 bubble_shape chỉ chọn ellipse, rounded_rectangle hoặc rectangle theo vùng đặt chữ. Nếu không chắc chắn chữ nằm trong bong bóng hoặc không thể xác định vùng an toàn, hãy bỏ qua mục đó.
-Dịch tự nhiên sang tiếng Việt, giữ sắc thái và tên riêng. Ước lượng màu nền ngay sau chữ và màu mực của chữ gốc. is_sfx luôn false. Chỉ trả JSON đúng schema."""
+Dịch tự nhiên sang tiếng Việt, giữ sắc thái và tên riêng. Ước lượng màu nền ngay sau chữ, màu phần mực chính bên trong nét chữ (không phải viền), và màu viền chữ nếu có. Nếu không có viền thì text_outline_color_hex phải trùng màu nền. is_sfx luôn false. Chỉ trả JSON đúng schema."""
 
 
 def analyze_page(image_bytes: bytes, mime_type: str) -> dict:
