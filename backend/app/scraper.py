@@ -45,7 +45,14 @@ def _extract_images(html: str, page_url: str) -> list[str]:
     soup = BeautifulSoup(html, "html.parser")
     candidates: list[str] = []
     page_host = urlparse(page_url).hostname
-    for image in soup.select("img"):
+    images = soup.select("img")
+    if page_host == "comic.naver.com":
+        viewer = soup.select_one("#sectionContWide")
+        if viewer is None:
+            return []
+        images = viewer.select("img")
+
+    for image in images:
         for attribute in ("data-src", "data-original", "data-lazy-src", "src"):
             source = image.get(attribute)
             if source and not source.startswith(("data:", "blob:")):

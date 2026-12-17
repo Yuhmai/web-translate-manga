@@ -45,6 +45,44 @@ class ChapterImageExtractionTests(unittest.TestCase):
             ["https://mangadex.org/pages/1.jpg"],
         )
 
+    def test_extracts_naver_episode_images_without_episode_list_thumbnails(self):
+        html = """
+        <div class="episode_list">
+          <img src="https://image-comic.pstatic.net/webtoon/747271/1/thumbnail_1.jpg">
+          <img src="https://image-comic.pstatic.net/webtoon/747271/336/thumbnail_336.jpg">
+        </div>
+        <div id="sectionContWide" class="wt_viewer">
+          <img src="https://image-comic.pstatic.net/webtoon/747271/336/page_1.jpg">
+          <img src="https://image-comic.pstatic.net/webtoon/747271/336/page_2.jpg">
+        </div>
+        """
+
+        self.assertEqual(
+            _extract_images(
+                html,
+                "https://comic.naver.com/webtoon/detail?titleId=747271&no=336&week=thu",
+            ),
+            [
+                "https://image-comic.pstatic.net/webtoon/747271/336/page_1.jpg",
+                "https://image-comic.pstatic.net/webtoon/747271/336/page_2.jpg",
+            ],
+        )
+
+    def test_naver_page_without_viewer_does_not_fall_back_to_thumbnails(self):
+        html = """
+        <div class="episode_list">
+          <img src="https://image-comic.pstatic.net/webtoon/747271/1/thumbnail_1.jpg">
+        </div>
+        """
+
+        self.assertEqual(
+            _extract_images(
+                html,
+                "https://comic.naver.com/webtoon/detail?titleId=747271&no=336&week=thu",
+            ),
+            [],
+        )
+
     def test_extracts_mangadex_chapter_id_only_from_chapter_urls(self):
         chapter_id = "fb8d7dea-a5b6-42c2-9939-c922aa8e674a"
 
