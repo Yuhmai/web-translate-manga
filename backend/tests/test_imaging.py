@@ -1,9 +1,26 @@
 import io
+import math
 import unittest
 
 from PIL import Image, ImageDraw
 
 from app.imaging import render_translated_image
+
+
+def rectangle_polygon(ymin: int, xmin: int, ymax: int, xmax: int) -> list[list[int]]:
+    return [[ymin, xmin], [ymin, xmax], [ymax, xmax], [ymax, xmin]]
+
+
+def ellipse_polygon(ymin: int, xmin: int, ymax: int, xmax: int, points: int = 32) -> list[list[int]]:
+    center_y, center_x = (ymin + ymax) / 2, (xmin + xmax) / 2
+    radius_y, radius_x = (ymax - ymin) / 2, (xmax - xmin) / 2
+    return [
+        [
+            round(center_y + radius_y * math.sin(2 * math.pi * index / points)),
+            round(center_x + radius_x * math.cos(2 * math.pi * index / points)),
+        ]
+        for index in range(points)
+    ]
 
 
 class ImageRenderingTests(unittest.TestCase):
@@ -22,9 +39,9 @@ class ImageRenderingTests(unittest.TestCase):
         result = render_translated_image(
             source.getvalue(),
             [{
-                "box_2d": [100, 100, 900, 900],
+                "box_2d": [300, 300, 700, 700],
                 "text_box_2d": [390, 140, 620, 370],
-                "bubble_shape": "ellipse",
+                "bubble_polygon_2d": ellipse_polygon(100, 100, 900, 900),
                 "translated_text": "OK",
                 "bg_color_hex": "#B0B0B0",
                 "text_color_hex": "#000000",
@@ -46,9 +63,9 @@ class ImageRenderingTests(unittest.TestCase):
         result = render_translated_image(
             source.getvalue(),
             [{
-                "box_2d": [200, 200, 800, 800],
+                "box_2d": [300, 300, 700, 700],
                 "text_box_2d": [400, 400, 600, 600],
-                "bubble_shape": "rectangle",
+                "bubble_polygon_2d": rectangle_polygon(100, 100, 900, 900),
                 "translated_text": "ẦM",
                 "is_sfx": True,
                 "bg_color_hex": "#FFFFFF",
@@ -69,9 +86,9 @@ class ImageRenderingTests(unittest.TestCase):
         result = render_translated_image(
             source.getvalue(),
             [{
-                "box_2d": [100, 100, 900, 900],
+                "box_2d": [300, 300, 700, 700],
                 "text_box_2d": [390, 140, 620, 500],
-                "bubble_shape": "ellipse",
+                "bubble_polygon_2d": ellipse_polygon(100, 100, 900, 900),
                 "translated_text": "OK",
                 "bg_color_hex": "#303030",
                 "text_color_hex": "#B41414",
@@ -91,9 +108,9 @@ class ImageRenderingTests(unittest.TestCase):
         result = render_translated_image(
             source.getvalue(),
             [{
-                "box_2d": [200, 200, 800, 800],
+                "box_2d": [300, 300, 700, 700],
                 "text_box_2d": [400, 400, 600, 600],
-                "bubble_shape": "ellipse",
+                "bubble_polygon_2d": ellipse_polygon(100, 100, 900, 900),
                 "translated_text": "MỘT CÂU THOẠI DÀI ĐƯỢC TỰ ĐỘNG NGẮT DÒNG",
                 "bg_color_hex": "#FFFFFF",
                 "text_color_hex": "#000000",
@@ -101,12 +118,38 @@ class ImageRenderingTests(unittest.TestCase):
         )
 
         expected_mask = Image.new("L", (120, 80), 0)
-        ImageDraw.Draw(expected_mask).ellipse((25, 17, 95, 63), fill=255)
+        expected_points = [
+            (int(x * 120 / 1000), int(y * 80 / 1000))
+            for y, x in ellipse_polygon(100, 100, 900, 900)
+        ]
+        ImageDraw.Draw(expected_mask).polygon(expected_points, fill=255)
         with Image.open(io.BytesIO(result)) as rendered:
             for y in range(80):
                 for x in range(120):
                     if not expected_mask.getpixel((x, y)):
                         self.assertEqual(rendered.getpixel((x, y)), (176, 176, 176))
+
+    def test_skips_translation_when_safe_box_is_outside_bubble_polygon(self):
+        source = io.BytesIO()
+        original = Image.new("RGB", (120, 80), "#FFFFFF")
+        ImageDraw.Draw(original).text((50, 35), "OLD", fill="#000000")
+        original.save(source, format="PNG")
+
+        result = render_translated_image(
+            source.getvalue(),
+            [{
+                "box_2d": [100, 100, 900, 900],
+                "text_box_2d": [400, 400, 600, 600],
+                "bubble_polygon_2d": rectangle_polygon(300, 300, 700, 700),
+                "translated_text": "Ngoài bong bóng",
+                "bg_color_hex": "#FFFFFF",
+                "text_color_hex": "#000000",
+                "text_outline_color_hex": "#FFFFFF",
+            }],
+        )
+
+        with Image.open(io.BytesIO(result)) as rendered:
+            self.assertEqual(rendered.tobytes(), original.tobytes())
 
 
 if __name__ == "__main__":

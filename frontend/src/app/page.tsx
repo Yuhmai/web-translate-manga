@@ -10,7 +10,7 @@ type Bubble = {
   id: number;
   box_2d: number[];
   text_box_2d: number[];
-  bubble_shape: "ellipse" | "rounded_rectangle" | "rectangle";
+  bubble_polygon_2d: number[][];
   original_text: string;
   translated_text: string;
   is_sfx: boolean;

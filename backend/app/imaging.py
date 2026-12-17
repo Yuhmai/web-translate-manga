@@ -61,19 +61,51 @@ def _pixel_box(box: list, width: int, height: int) -> tuple[int, int, int, int] 
     return x1, y1, min(width, x2), min(height, y2)
 
 
+def _pixel_polygon(polygon: list, width: int, height: int) -> list[tuple[int, int]] | None:
+    if not isinstance(polygon, (list, tuple)) or not 4 <= len(polygon) <= 64:
+        return None
+    points = []
+    try:
+        for point in polygon:
+            if not isinstance(point, (list, tuple)) or len(point) != 2:
+                return None
+            y, x = [max(0, min(1000, int(value))) for value in point]
+            points.append(
+                (min(width - 1, int(x * width / 1000)), min(height - 1, int(y * height / 1000)))
+            )
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if len(set(points)) < 3 or abs(cv2.contourArea(np.asarray(points, dtype=np.float32))) < 16:
+        return None
+    return points
+
+
+def _box_fits_polygon(
+    bounds: tuple[int, int, int, int],
+    polygon: list[tuple[int, int]],
+) -> bool:
+    x1, y1, x2, y2 = bounds
+    contour = np.asarray(polygon, dtype=np.int32).reshape((-1, 1, 2))
+    margin = max(2, min(x2 - x1, y2 - y1) * 0.05)
+    return all(
+        cv2.pointPolygonTest(contour, (float(x), float(y)), True) >= margin
+        for x, y in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
+    )
+
+
 def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
     width, height = image.size
     text_bounds = _pixel_box(bubble.get("text_box_2d", []), width, height)
-    bubble_bounds = _pixel_box(bubble.get("box_2d", []), width, height)
-    shape = bubble.get("bubble_shape")
+    safe_bounds = _pixel_box(bubble.get("box_2d", []), width, height)
+    polygon = _pixel_polygon(bubble.get("bubble_polygon_2d", []), width, height)
     text_color = _parse_rgb(bubble.get("text_color_hex", ""))
     bg_color = _parse_rgb(bubble.get("bg_color_hex", ""))
     outline_color = _parse_rgb(bubble.get("text_outline_color_hex", ""))
     if (
         text_bounds is None
-        or bubble_bounds is None
-        or not isinstance(shape, str)
-        or shape not in SUPPORTED_BUBBLE_SHAPES
+        or safe_bounds is None
+        or polygon is None
+        or not _box_fits_polygon(safe_bounds, polygon)
         or text_color is None
         or bg_color is None
         or np.linalg.norm(np.subtract(text_color, bg_color)) < 40
@@ -81,6 +113,9 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
         return image
 
     x1, y1, x2, y2 = text_bounds
+    padding_x, padding_y = max(1, (x2 - x1) // 10), max(1, (y2 - y1) // 10)
+    x1, y1 = max(0, x1 - padding_x), max(0, y1 - padding_y)
+    x2, y2 = min(width, x2 + padding_x), min(height, y2 + padding_y)
     source = np.asarray(image)
     text_region = source[y1:y2, x1:x2].astype(np.int16)
     target_colors = [text_color]
@@ -107,13 +142,8 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
     roi_width, roi_height = right - left, bottom - top
     local_mask = np.zeros((roi_height, roi_width), dtype=np.uint8)
     local_mask[y1 - top:y2 - top, x1 - left:x2 - left] = text_mask * 255
-    local_bubble_bounds = (
-        bubble_bounds[0] - left,
-        bubble_bounds[1] - top,
-        bubble_bounds[2] - left,
-        bubble_bounds[3] - top,
-    )
-    bubble_mask = np.asarray(_bubble_mask((roi_width, roi_height), local_bubble_bounds, shape))
+    local_polygon = [(x - left, y - top) for x, y in polygon]
+    bubble_mask = np.asarray(_bubble_mask((roi_width, roi_height), local_polygon))
     local_mask = cv2.bitwise_and(local_mask, bubble_mask)
     if not np.any(local_mask):
         return image
@@ -124,26 +154,9 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
     return image
 
 
-def _bubble_mask(
-    size: tuple[int, int],
-    bounds: tuple[int, int, int, int],
-    shape: str,
-) -> Image.Image:
+def _bubble_mask(size: tuple[int, int], polygon: list[tuple[int, int]]) -> Image.Image:
     mask = Image.new("L", size, 0)
-    draw = ImageDraw.Draw(mask)
-    x1, y1, x2, y2 = bounds
-    inset = max(1, min(x2 - x1, y2 - y1) // 40)
-    box = (x1 + inset, y1 + inset, x2 - inset, y2 - inset)
-    if shape == "ellipse":
-        draw.ellipse(box, fill=255)
-    elif shape == "rounded_rectangle":
-        draw.rounded_rectangle(
-            box,
-            radius=max(2, min(x2 - x1, y2 - y1) // 8),
-            fill=255,
-        )
-    elif shape == "rectangle":
-        draw.rectangle(box, fill=255)
+    ImageDraw.Draw(mask).polygon(polygon, fill=255)
     return mask
 
 
@@ -192,11 +205,11 @@ def render_translated_image(image_bytes: bytes, bubbles: list[dict]) -> bytes:
         if bubble.get("is_sfx") or not text:
             continue
         bounds = _pixel_box(bubble.get("box_2d", []), width, height)
-        shape = bubble.get("bubble_shape")
-        if bounds is None or not isinstance(shape, str) or shape not in SUPPORTED_BUBBLE_SHAPES:
+        polygon = _pixel_polygon(bubble.get("bubble_polygon_2d", []), width, height)
+        if bounds is None or polygon is None or not _box_fits_polygon(bounds, polygon):
             continue
         x1, y1, x2, y2 = bounds
-        inset_x, inset_y = max(2, (x2 - x1) // 12), max(2, (y2 - y1) // 12)
+        inset_x, inset_y = max(2, (x2 - x1) // 20), max(2, (y2 - y1) // 20)
         max_width, max_height = max(1, x2 - x1 - 2 * inset_x), max(1, y2 - y1 - 2 * inset_y)
         text_layer = Image.new("RGBA", output.size, (0, 0, 0, 0))
         draw = ImageDraw.Draw(text_layer)
@@ -220,7 +233,7 @@ def render_translated_image(image_bytes: bytes, bubbles: list[dict]) -> bytes:
             line_width = draw.textlength(line, font=font)
             draw.text((x1 + (x2 - x1 - line_width) / 2, y), line, font=font, fill=color)
             y += line_height
-        text_layer.putalpha(ImageChops.multiply(text_layer.getchannel("A"), _bubble_mask(output.size, bounds, shape)))
+        text_layer.putalpha(ImageChops.multiply(text_layer.getchannel("A"), _bubble_mask(output.size, polygon)))
         output = Image.alpha_composite(output.convert("RGBA"), text_layer).convert("RGB")
 
     result = io.BytesIO()
