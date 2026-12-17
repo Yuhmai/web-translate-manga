@@ -3,6 +3,8 @@ import unittest
 from app.scraper import (
     _extract_images,
     _mangadex_chapter_id,
+    _pixiv_image_urls,
+    _pixiv_illustration_id,
     _is_mangadex_challenge_redirect,
     _mangadex_image_urls,
 )
@@ -32,6 +34,40 @@ class ChapterImageExtractionTests(unittest.TestCase):
         self.assertEqual(
             _extract_images(html, "https://manga.example/chapter/4"),
             ["https://manga.example/p/1.webp"],
+        )
+
+    def test_extracts_pixiv_artwork_id_and_rejects_non_artwork_pages(self):
+        self.assertEqual(
+            _pixiv_illustration_id("https://www.pixiv.net/en/artworks/67350861#1"),
+            "67350861",
+        )
+        self.assertIsNone(_pixiv_illustration_id("https://www.pixiv.net/users/123"))
+        self.assertIsNone(_pixiv_illustration_id("https://evil.example/en/artworks/67350861"))
+
+    def test_uses_pixiv_original_urls_instead_of_service_icons(self):
+        payload = {
+            "error": False,
+            "body": [
+                {"urls": {
+                    "original": "https://i.pximg.net/img-original/page_0.png",
+                    "regular": "https://i.pximg.net/img-master/page_0.jpg",
+                }},
+                {"urls": {
+                    "original": "",
+                    "regular": "https://i.pximg.net/img-master/page_1.jpg",
+                }},
+                {"urls": {
+                    "original": "https://s.pximg.net/common/images/services/pixiv20250124.png",
+                }},
+            ],
+        }
+
+        self.assertEqual(
+            _pixiv_image_urls(payload),
+            [
+                "https://i.pximg.net/img-original/page_0.png",
+                "https://i.pximg.net/img-master/page_1.jpg",
+            ],
         )
 
     def test_ignores_mangadex_challenge_assets(self):
