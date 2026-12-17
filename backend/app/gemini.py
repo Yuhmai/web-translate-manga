@@ -22,8 +22,8 @@ BUBBLE_SCHEMA = {
                 "properties": {
                     "id": {"type": "INTEGER"},
                     "box_2d": {"type": "ARRAY", "items": {"type": "INTEGER"}},
-                    "text_box_2d": {"type": "ARRAY", "items": {"type": "INTEGER"}},
-                    "bubble_polygon_2d": {
+                    "placement_box_2d": {"type": "ARRAY", "items": {"type": "INTEGER"}},
+                    "placement_polygon_2d": {
                         "type": "ARRAY",
                         "items": {
                             "type": "ARRAY",
@@ -33,14 +33,17 @@ BUBBLE_SCHEMA = {
                     "original_text": {"type": "STRING"},
                     "translated_text": {"type": "STRING"},
                     "is_sfx": {"type": "BOOLEAN"},
+                    "is_narration": {"type": "BOOLEAN"},
                     "bg_color_hex": {"type": "STRING"},
                     "text_color_hex": {"type": "STRING"},
-                    "text_outline_color_hex": {"type": "STRING"},
+                    "source_text_color_hex": {"type": "STRING"},
+                    "source_outline_color_hex": {"type": "STRING"},
                 },
                 "required": [
-                    "id", "box_2d", "text_box_2d", "bubble_polygon_2d",
-                    "original_text", "translated_text", "is_sfx", "bg_color_hex",
-                    "text_color_hex", "text_outline_color_hex",
+                    "id", "box_2d", "placement_box_2d", "placement_polygon_2d",
+                    "original_text", "translated_text", "is_sfx", "is_narration",
+                    "bg_color_hex", "text_color_hex", "source_text_color_hex",
+                    "source_outline_color_hex",
                 ],
             },
         }
@@ -48,20 +51,41 @@ BUBBLE_SCHEMA = {
     "required": ["bubbles"],
 }
 
-TRANSLATION_PROMPT = """Chỉ tìm lời thoại hoặc suy nghĩ nằm bên trong bong bóng hội thoại. Bỏ qua hoàn toàn SFX, chữ trang trí, biển hiệu, lời dẫn, chữ trên quần áo/nền và mọi chữ không nằm trong bong bóng thoại.
-Mỗi mục phải tương ứng với đúng một bong bóng có chữ đọc được. Không đoán chữ mờ hoặc không đọc được.
-box_2d là [ymin, xmin, ymax, xmax] chuẩn hóa 0..1000, là hình chữ nhật an toàn nằm HOÀN TOÀN bên trong vùng đặt chữ của bong bóng. Chừa lề ít nhất 15% so với viền và không bao gồm đuôi.
-text_box_2d là [ymin, xmin, ymax, xmax] bao trọn TẤT CẢ ký tự gốc, kể cả dấu câu và viền chữ, thêm khoảng đệm khoảng 10% quanh chữ. Không được bỏ sót ký tự ở đầu/cuối hoặc các dòng phía trên/dưới; không mở rộng ra toàn bộ bong bóng.
-bubble_polygon_2d là 8-32 đỉnh [y, x] chuẩn hóa 0..1000 theo chiều kim đồng hồ, vẽ sát phía TRONG của viền bong bóng. Không gồm đuôi, viền đen, chữ, SFX hay hình minh họa phía sau. Bốn góc của box_2d phải nằm sâu bên trong đa giác này. Nếu không thể xác định đa giác và vùng chữ an toàn thì bỏ qua bong bóng.
-Dịch tự nhiên sang tiếng Việt, giữ sắc thái và tên riêng. Ước lượng màu nền ngay sau chữ, màu phần mực chính bên trong nét chữ (không phải viền), và màu viền chữ nếu có. Nếu không có viền thì text_outline_color_hex phải trùng màu nền. is_sfx luôn false. Chỉ trả JSON đúng schema."""
+TRANSLATION_PROMPT = """Bạn là chuyên gia biên dịch và typeset truyện tranh Manga/Manhwa/Manhua sang tiếng Việt. Quét toàn bộ ảnh, tìm mọi vùng chữ cần dịch: bóng thoại, bóng suy nghĩ, ô dẫn truyện/narration hình chữ nhật và lời thoại nằm ngoài bóng thoại. Bỏ qua logo, watermark, số trang, tên web scan và chữ không thuộc nội dung truyện.
+box_2d = [ymin, xmin, ymax, xmax], tọa độ chuẩn hóa 0..1000, phải bao trọn chính xác toàn bộ cụm chữ gốc gồm mọi dòng/cột và dấu câu; không cắt ký tự hoặc lấy vùng trống lớn. Gộp nhiều dòng/cột của cùng một câu; tách các bóng thoại mang ý khác nhau. Đọc Manga Nhật từ phải sang trái, trên xuống dưới; đọc Manhwa/Manhua/Comic từ trái sang phải, trên xuống dưới. Đánh id theo thứ tự đọc.
+placement_box_2d = [ymin, xmin, ymax, xmax], là vùng chữ nhật an toàn để đặt bản dịch, nằm hoàn toàn bên trong lòng bóng thoại/ô narration. Với lời thoại không có bóng, chọn vùng trống an toàn quanh cụm chữ. Chừa lề đủ để không đè lên viền hoặc tranh.
+placement_polygon_2d là 8-32 đỉnh [y, x] chuẩn hóa 0..1000, theo chiều kim đồng hồ, bám theo vùng được phép đặt chữ. Với bóng thoại/narration, chỉ bao phần nền bên trong, không gồm đuôi, viền hoặc hình phía sau; với lời thoại ngoài bóng, bao vùng trống an toàn. Bốn góc placement_box_2d phải nằm sâu bên trong đa giác. Nếu không thể xác định vùng an toàn thì bỏ qua mục đó.
+Dịch tự nhiên, súc tích, giữ mạch truyện và xưng hô nhất quán trong trang; nối câu bị cắt giữa các bóng liền nhau. Narration dùng giọng kể ngắn gọn. Chỉ dịch SFX khi hướng dẫn theo trang yêu cầu. Không giải thích hoặc thêm chú thích.
+is_sfx=true chỉ với hiệu ứng âm thanh vẽ cách điệu; is_narration=true với ô dẫn truyện. bg_color_hex là màu nền vùng chữ. text_color_hex là màu bản dịch có độ tương phản rõ với nền. source_text_color_hex và source_outline_color_hex là màu mực chính/viền của chữ gốc để xóa chữ; nếu không có viền thì source_outline_color_hex trùng bg_color_hex.
+Chỉ trả JSON đúng schema."""
 
 
-def analyze_page(image_bytes: bytes, mime_type: str) -> dict:
+def _request_context(source_lang: str, translate_sfx: bool, glossary: str) -> str:
+    source_language = source_lang.strip() or "Tự nhận diện"
+    glossary_text = glossary.strip() or "Không có"
+    sfx_instruction = "Có" if translate_sfx else "Không (chỉ bắt lời thoại và dẫn truyện)"
+    return f"""Ngôn ngữ nguồn: {source_language}
+Ngôn ngữ đích: Tiếng Việt
+Dịch SFX: {sfx_instruction}
+Bảng thuật ngữ / xưng hô bắt buộc (Glossary):
+{glossary_text}
+
+Hãy quét kỹ từ mép trên xuống mép dưới, cả 2 bên trái/phải của ảnh để không bỏ sót bất kỳ bóng thoại hay ô dẫn truyện nào. Trả về đúng JSON theo schema."""
+
+
+def analyze_page(
+    image_bytes: bytes,
+    mime_type: str,
+    source_lang: str = "Tự nhận diện",
+    translate_sfx: bool = False,
+    glossary: str = "",
+) -> dict:
     if not GEMINI_API_KEY:
         raise RuntimeError("Chưa cấu hình GEMINI_API_KEY trong backend/.env")
     client = genai.Client(api_key=GEMINI_API_KEY)
     contents = [
         TRANSLATION_PROMPT,
+        _request_context(source_lang, translate_sfx, glossary),
         types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
     ]
     config = types.GenerateContentConfig(

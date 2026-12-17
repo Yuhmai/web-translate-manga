@@ -39,12 +39,14 @@ class ImageRenderingTests(unittest.TestCase):
         result = render_translated_image(
             source.getvalue(),
             [{
-                "box_2d": [300, 300, 700, 700],
-                "text_box_2d": [390, 140, 620, 370],
-                "bubble_polygon_2d": ellipse_polygon(100, 100, 900, 900),
+                "box_2d": [390, 140, 620, 370],
+                "placement_box_2d": [300, 300, 700, 700],
+                "placement_polygon_2d": ellipse_polygon(100, 100, 900, 900),
                 "translated_text": "OK",
                 "bg_color_hex": "#B0B0B0",
                 "text_color_hex": "#000000",
+                "source_text_color_hex": "#000000",
+                "source_outline_color_hex": "#B0B0B0",
             }],
         )
 
@@ -56,25 +58,29 @@ class ImageRenderingTests(unittest.TestCase):
             restored_pixel = rendered.getpixel((30, 45))
             self.assertLessEqual(max(abs(channel - 157) for channel in restored_pixel), 2)
 
-    def test_does_not_render_sfx_or_fill_its_box(self):
+    def test_renders_sfx_when_passed_for_translation(self):
         source = io.BytesIO()
-        Image.new("RGB", (120, 80), "#b0b0b0").save(source, format="PNG")
+        original = Image.new("RGB", (120, 80), "#b0b0b0")
+        source_image = io.BytesIO()
+        original.save(source_image, format="PNG")
 
         result = render_translated_image(
-            source.getvalue(),
+            source_image.getvalue(),
             [{
-                "box_2d": [300, 300, 700, 700],
-                "text_box_2d": [400, 400, 600, 600],
-                "bubble_polygon_2d": rectangle_polygon(100, 100, 900, 900),
+                "box_2d": [400, 400, 600, 600],
+                "placement_box_2d": [300, 300, 700, 700],
+                "placement_polygon_2d": rectangle_polygon(100, 100, 900, 900),
                 "translated_text": "ẦM",
                 "is_sfx": True,
                 "bg_color_hex": "#FFFFFF",
                 "text_color_hex": "#000000",
+                "source_text_color_hex": "#000000",
+                "source_outline_color_hex": "#FFFFFF",
             }],
         )
 
         with Image.open(io.BytesIO(result)) as rendered:
-            self.assertEqual(rendered.getpixel((60, 40)), (176, 176, 176))
+            self.assertNotEqual(rendered.tobytes(), original.tobytes())
 
     def test_removes_colored_ink_when_model_reports_text_outline_color(self):
         source = io.BytesIO()
@@ -86,13 +92,14 @@ class ImageRenderingTests(unittest.TestCase):
         result = render_translated_image(
             source.getvalue(),
             [{
-                "box_2d": [300, 300, 700, 700],
-                "text_box_2d": [390, 140, 620, 500],
-                "bubble_polygon_2d": ellipse_polygon(100, 100, 900, 900),
+                "box_2d": [390, 140, 620, 500],
+                "placement_box_2d": [300, 300, 700, 700],
+                "placement_polygon_2d": ellipse_polygon(100, 100, 900, 900),
                 "translated_text": "OK",
                 "bg_color_hex": "#303030",
-                "text_color_hex": "#B41414",
-                "text_outline_color_hex": "#FFFFFF",
+                "text_color_hex": "#FFFFFF",
+                "source_text_color_hex": "#B41414",
+                "source_outline_color_hex": "#FFFFFF",
             }],
         )
 
@@ -108,12 +115,14 @@ class ImageRenderingTests(unittest.TestCase):
         result = render_translated_image(
             source.getvalue(),
             [{
-                "box_2d": [300, 300, 700, 700],
-                "text_box_2d": [400, 400, 600, 600],
-                "bubble_polygon_2d": ellipse_polygon(100, 100, 900, 900),
+                "box_2d": [400, 400, 600, 600],
+                "placement_box_2d": [300, 300, 700, 700],
+                "placement_polygon_2d": ellipse_polygon(100, 100, 900, 900),
                 "translated_text": "MỘT CÂU THOẠI DÀI ĐƯỢC TỰ ĐỘNG NGẮT DÒNG",
                 "bg_color_hex": "#FFFFFF",
                 "text_color_hex": "#000000",
+                "source_text_color_hex": "#000000",
+                "source_outline_color_hex": "#FFFFFF",
             }],
         )
 
@@ -139,12 +148,13 @@ class ImageRenderingTests(unittest.TestCase):
             source.getvalue(),
             [{
                 "box_2d": [100, 100, 900, 900],
-                "text_box_2d": [400, 400, 600, 600],
-                "bubble_polygon_2d": rectangle_polygon(300, 300, 700, 700),
+                "placement_box_2d": [100, 100, 900, 900],
+                "placement_polygon_2d": rectangle_polygon(300, 300, 700, 700),
                 "translated_text": "Ngoài bong bóng",
                 "bg_color_hex": "#FFFFFF",
                 "text_color_hex": "#000000",
-                "text_outline_color_hex": "#FFFFFF",
+                "source_text_color_hex": "#000000",
+                "source_outline_color_hex": "#FFFFFF",
             }],
         )
 

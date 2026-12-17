@@ -9,14 +9,16 @@ type PageItem = { index: number; image_url: string };
 type Bubble = {
   id: number;
   box_2d: number[];
-  text_box_2d: number[];
-  bubble_polygon_2d: number[][];
+  placement_box_2d: number[];
+  placement_polygon_2d: number[][];
   original_text: string;
   translated_text: string;
   is_sfx: boolean;
+  is_narration: boolean;
   bg_color_hex: string;
   text_color_hex: string;
-  text_outline_color_hex: string;
+  source_text_color_hex: string;
+  source_outline_color_hex: string;
 };
 type PageResult = { bubbles: Bubble[]; image_base64: string; mime_type: string };
 
@@ -30,6 +32,9 @@ export default function Home() {
   const [loadingChapter, setLoadingChapter] = useState(false);
   const [error, setError] = useState("");
   const [showOriginal, setShowOriginal] = useState(false);
+  const [sourceLang, setSourceLang] = useState("Tự nhận diện");
+  const [translateSfx, setTranslateSfx] = useState(false);
+  const [glossary, setGlossary] = useState("");
 
   const currentPage = pages[activePage];
   const translated = currentPage ? results[currentPage.index] : undefined;
@@ -71,7 +76,13 @@ export default function Home() {
       const response = await fetch(`${API_URL}/api/translate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image_url: page.image_url, referer: chapterUrl }),
+        body: JSON.stringify({
+          image_url: page.image_url,
+          referer: chapterUrl,
+          source_lang: sourceLang.trim() || "Tự nhận diện",
+          translate_sfx: translateSfx,
+          glossary,
+        }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Dịch trang thất bại.");
@@ -176,13 +187,48 @@ export default function Home() {
         </div>
 
         <aside className="space-y-5 lg:pt-[102px]">
+          <div className="space-y-4 rounded-2xl border border-black/10 bg-white p-5">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-black/40">Tùy chọn dịch</p>
+              <h2 className="mt-1 text-lg font-black">Ngôn ngữ & thuật ngữ</h2>
+            </div>
+            <label className="block text-xs font-semibold text-black/65">
+              Ngôn ngữ nguồn
+              <input
+                value={sourceLang}
+                onChange={(event) => setSourceLang(event.target.value)}
+                placeholder="Tự nhận diện"
+                className="mt-1.5 h-10 w-full rounded-lg border border-black/10 px-3 text-sm font-normal outline-none focus:border-accent"
+              />
+            </label>
+            <label className="flex items-center gap-2 text-sm text-black/70">
+              <input
+                type="checkbox"
+                checked={translateSfx}
+                onChange={(event) => setTranslateSfx(event.target.checked)}
+                className="h-4 w-4 accent-[#ef684d]"
+              />
+              Dịch hiệu ứng âm thanh (SFX)
+            </label>
+            <label className="block text-xs font-semibold text-black/65">
+              Bảng thuật ngữ / xưng hô
+              <textarea
+                value={glossary}
+                onChange={(event) => setGlossary(event.target.value)}
+                maxLength={2000}
+                rows={4}
+                placeholder={"Ví dụ:\n주인공 = nhân vật chính\n형 = huynh"}
+                className="mt-1.5 w-full resize-y rounded-lg border border-black/10 p-3 text-sm font-normal outline-none focus:border-accent"
+              />
+            </label>
+          </div>
           <div className="rounded-2xl bg-ink p-5 text-white">
             <div className="flex items-start justify-between">
               <div><p className="text-xs font-semibold uppercase tracking-[0.16em] text-white/45">Quy trình</p><h2 className="mt-2 text-xl font-black">Bản dịch của bạn</h2></div>
               <span className="grid h-9 w-9 place-items-center rounded-xl bg-white/10 text-accent"><Sparkles size={18} /></span>
             </div>
             <div className="mt-6 space-y-4">
-              {[["01", "Nhận diện khung thoại", "Gemini Vision tìm chữ và vị trí trên trang."], ["02", "Dịch tự nhiên", "Chuyển ngữ lời thoại, lời dẫn và SFX."], ["03", "Dàn chữ lên ảnh", "Xóa chữ gốc và canh chữ Việt vừa khung."]].map(([number, heading, detail]) => (
+              {[["01", "Nhận diện vùng chữ", "Gemini Vision tìm thoại, dẫn truyện và chữ cần dịch."], ["02", "Dịch tự nhiên", "Giữ mạch truyện, xưng hô và bảng thuật ngữ."], ["03", "Dàn chữ lên ảnh", "Xóa chữ gốc và canh chữ Việt vừa vùng an toàn."]].map(([number, heading, detail]) => (
                 <div key={number} className="flex gap-3">
                   <span className="pt-0.5 text-xs font-bold text-accent">{number}</span>
                   <div><p className="text-sm font-bold">{heading}</p><p className="mt-1 text-xs leading-5 text-white/50">{detail}</p></div>

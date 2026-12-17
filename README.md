@@ -61,6 +61,6 @@ Copy-Item .env.local.example .env.local
 npm run dev
 ```
 
-Mo `http://localhost:3000`, dan URL chuong va tai chuong. Dung nut tung trang de dich rieng, hoac dich cac trang chua xu ly trong chuong. File `.env.local.example` dat `NEXT_PUBLIC_API_URL` thanh `http://localhost:8000`; neu khong cau hinh, frontend dung API Render cua du an. CORS backend co the cau hinh bang `FRONTEND_ORIGIN`.
+Mo `http://localhost:3000`, dan URL chuong va tai chuong. Trong tuy chon dich, co the chon/nhap ngon ngu nguon, bat/tat dich SFX va them bang thuat ngu/xung ho; cac tuy chon nay duoc gui kem moi trang. Dung nut tung trang de dich rieng, hoac dich cac trang chua xu ly trong chuong. File `.env.local.example` dat `NEXT_PUBLIC_API_URL` thanh `http://localhost:8000`; neu khong cau hinh, frontend dung API Render cua du an. CORS backend co the cau hinh bang `FRONTEND_ORIGIN`.
 
 Trang nguon co the chan scraping, yeu cau dang nhap, hoac render bang canvas/DRM. Ung dung khong vuot qua co che truy cap; ban dich AI va xoa chu tu dong co the can hieu dinh.

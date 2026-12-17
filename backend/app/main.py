@@ -21,6 +21,9 @@ logger = logging.getLogger(__name__)
 class TranslateRequest(BaseModel):
     image_url: str = Field(min_length=8, max_length=4096)
     referer: str | None = Field(default=None, max_length=4096)
+    source_lang: str = Field(default="Tự nhận diện", min_length=1, max_length=64)
+    translate_sfx: bool = False
+    glossary: str = Field(default="", max_length=2000)
 
 
 @asynccontextmanager
@@ -86,10 +89,17 @@ async def translate(request: TranslateRequest):
         image_bytes, mime_type = await fetch_image(request.image_url, request.referer)
         if len(image_bytes) > MAX_IMAGE_BYTES:
             raise ValueError("Ảnh vượt quá giới hạn 20 MB")
-        analysis = await asyncio.to_thread(analyze_page, image_bytes, mime_type)
+        analysis = await asyncio.to_thread(
+            analyze_page,
+            image_bytes,
+            mime_type,
+            request.source_lang,
+            request.translate_sfx,
+            request.glossary,
+        )
         bubbles = [
             bubble for bubble in analysis.get("bubbles", [])
-            if not bubble.get("is_sfx")
+            if (request.translate_sfx or not bubble.get("is_sfx"))
             and str(bubble.get("original_text", "")).strip()
             and str(bubble.get("translated_text", "")).strip()
         ]

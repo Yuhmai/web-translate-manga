@@ -95,12 +95,12 @@ def _box_fits_polygon(
 
 def _erase_original_text(image: Image.Image, bubble: dict) -> Image.Image:
     width, height = image.size
-    text_bounds = _pixel_box(bubble.get("text_box_2d", []), width, height)
-    safe_bounds = _pixel_box(bubble.get("box_2d", []), width, height)
-    polygon = _pixel_polygon(bubble.get("bubble_polygon_2d", []), width, height)
-    text_color = _parse_rgb(bubble.get("text_color_hex", ""))
+    text_bounds = _pixel_box(bubble.get("box_2d", []), width, height)
+    safe_bounds = _pixel_box(bubble.get("placement_box_2d", []), width, height)
+    polygon = _pixel_polygon(bubble.get("placement_polygon_2d", []), width, height)
+    text_color = _parse_rgb(bubble.get("source_text_color_hex", ""))
     bg_color = _parse_rgb(bubble.get("bg_color_hex", ""))
-    outline_color = _parse_rgb(bubble.get("text_outline_color_hex", ""))
+    outline_color = _parse_rgb(bubble.get("source_outline_color_hex", ""))
     if (
         text_bounds is None
         or safe_bounds is None
@@ -195,17 +195,15 @@ def render_translated_image(image_bytes: bytes, bubbles: list[dict]) -> bytes:
     output = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     width, height = output.size
     for bubble in bubbles:
-        if bubble.get("is_sfx"):
-            continue
         output = _erase_original_text(output, bubble)
 
     font_path = _font_path()
     for bubble in bubbles:
         text = str(bubble.get("translated_text", "")).strip()
-        if bubble.get("is_sfx") or not text:
+        if not text:
             continue
-        bounds = _pixel_box(bubble.get("box_2d", []), width, height)
-        polygon = _pixel_polygon(bubble.get("bubble_polygon_2d", []), width, height)
+        bounds = _pixel_box(bubble.get("placement_box_2d", []), width, height)
+        polygon = _pixel_polygon(bubble.get("placement_polygon_2d", []), width, height)
         if bounds is None or polygon is None or not _box_fits_polygon(bounds, polygon):
             continue
         x1, y1, x2, y2 = bounds

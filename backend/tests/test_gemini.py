@@ -11,10 +11,12 @@ class FakeModels:
         self.outcomes = iter(outcomes)
         self.calls = 0
         self.models_used = []
+        self.requests = []
 
     def generate_content(self, **kwargs):
         self.calls += 1
         self.models_used.append(kwargs["model"])
+        self.requests.append(kwargs)
         outcome = next(self.outcomes)
         if isinstance(outcome, Exception):
             raise outcome
@@ -22,6 +24,35 @@ class FakeModels:
 
 
 class GeminiRetryTests(unittest.TestCase):
+    def test_attaches_source_language_sfx_and_glossary_context_to_image_request(self):
+        response = type("Response", (), {"text": '{"bubbles": []}'})()
+        models = FakeModels([response, response])
+        client = type("Client", (), {"models": models})()
+
+        with (
+            patch("app.gemini.GEMINI_API_KEY", "test-key"),
+            patch("app.gemini.genai.Client", return_value=client),
+        ):
+            analyze_page(
+                b"image-bytes",
+                "image/png",
+                source_lang="Japanese",
+                translate_sfx=True,
+                glossary="主人公 = nhân vật chính",
+            )
+            analyze_page(b"image-bytes", "image/png")
+
+        enabled_context = models.requests[0]["contents"][1]
+        self.assertIn("Ngôn ngữ nguồn: Japanese", enabled_context)
+        self.assertIn("Dịch SFX: Có", enabled_context)
+        self.assertIn("主人公 = nhân vật chính", enabled_context)
+        self.assertIn("quét kỹ từ mép trên", enabled_context)
+
+        default_context = models.requests[1]["contents"][1]
+        self.assertIn("Ngôn ngữ nguồn: Tự nhận diện", default_context)
+        self.assertIn("Dịch SFX: Không (chỉ bắt lời thoại và dẫn truyện)", default_context)
+        self.assertIn("Bảng thuật ngữ / xưng hô bắt buộc (Glossary):\nKhông có", default_context)
+
     def test_retries_primary_then_fails_over_to_backup_model(self):
         models = FakeModels([
             ServerError(503, {"error": {"message": "temporarily unavailable"}}),
