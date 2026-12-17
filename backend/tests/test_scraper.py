@@ -3,6 +3,7 @@ import unittest
 from app.scraper import (
     _extract_images,
     _mangadex_chapter_id,
+    _is_mangadex_challenge_redirect,
     _mangadex_image_urls,
 )
 
@@ -53,6 +54,18 @@ class ChapterImageExtractionTests(unittest.TestCase):
         )
         self.assertIsNone(_mangadex_chapter_id("https://mangadex.org/title/abc"))
         self.assertIsNone(_mangadex_chapter_id(f"https://evil.example/chapter/{chapter_id}"))
+
+    def test_detects_mangadex_anti_bot_challenge_redirects(self):
+        self.assertTrue(
+            _is_mangadex_challenge_redirect(
+                "https://mangadex.org/edge/challenge?src=api"
+            )
+        )
+        self.assertFalse(
+            _is_mangadex_challenge_redirect(
+                "https://uploads.mangadex.org/data/chapter/page.jpg"
+            )
+        )
 
     def test_builds_mangadex_page_urls_from_at_home_response(self):
         payload = {

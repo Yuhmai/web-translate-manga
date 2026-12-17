@@ -83,6 +83,14 @@ def _mangadex_chapter_id(url: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _is_mangadex_challenge_redirect(location: str) -> bool:
+    parsed = urlparse(location)
+    return (
+        parsed.hostname in {"mangadex.org", "www.mangadex.org"}
+        and parsed.path.startswith("/edge/challenge")
+    )
+
+
 def _mangadex_image_urls(payload: dict) -> list[str]:
     try:
         base_url = payload["baseUrl"].rstrip("/")
@@ -113,6 +121,13 @@ async def _mangadex_images(chapter_id: str) -> list[str]:
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
         response = await client.get(endpoint, headers=headers)
+        if response.is_redirect and _is_mangadex_challenge_redirect(
+            response.headers.get("location", "")
+        ):
+            raise ValueError(
+                "MangaDex is blocking automated chapter access with an anti-bot challenge. "
+                "This app does not bypass that restriction."
+            )
         response.raise_for_status()
         payload = response.json()
     return _mangadex_image_urls(payload)
