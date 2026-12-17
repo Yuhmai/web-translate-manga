@@ -210,16 +210,10 @@ def _log_bubble(
 def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image, str]:
     width, height = image.size
     text_bounds = _pixel_box(bubble.get("box_2d", []), width, height)
-    safe_bounds = _pixel_box(bubble.get("placement_box_2d", []), width, height)
-    polygon = _pixel_polygon(bubble.get("placement_polygon_2d", []), width, height)
     text_color = _parse_rgb(bubble.get("source_text_color_hex", ""))
     bg_color = _parse_rgb(bubble.get("bg_color_hex", ""))
     outline_color = _parse_rgb(bubble.get("source_outline_color_hex", ""))
-    if (
-        text_bounds is None
-        or safe_bounds is None
-        or polygon is None
-    ):
+    if text_bounds is None:
         return image, "invalid_geometry"
     if (
         text_color is None
@@ -258,9 +252,6 @@ def _erase_original_text(image: Image.Image, bubble: dict) -> tuple[Image.Image,
     roi_width, roi_height = right - left, bottom - top
     local_mask = np.zeros((roi_height, roi_width), dtype=np.uint8)
     local_mask[y1 - top:y2 - top, x1 - left:x2 - left] = text_mask * 255
-    local_polygon = [(x - left, y - top) for x, y in polygon]
-    bubble_mask = np.asarray(_bubble_mask((roi_width, roi_height), local_polygon))
-    local_mask = cv2.bitwise_and(local_mask, bubble_mask)
     if not np.any(local_mask):
         return image, "empty_ink_mask"
 
@@ -357,10 +348,12 @@ def _layout_text(
     source_width = source_bounds[2] - source_bounds[0] if source_bounds else safe_width
     source_height = source_bounds[3] - source_bounds[1] if source_bounds else safe_height
     polygon_width = polygon_box[2] - polygon_box[0]
-    if source_height > source_width * 2 or safe_height > safe_width * 2:
+    narrow_source = source_height > source_width * 2 or safe_height > safe_width * 2
+    long_translation = len(text) > 24 and polygon_width > safe_width * 1.3
+    if narrow_source or long_translation:
         expanded_width = min(
             polygon_width,
-            max(safe_width * 2, min(96, int(safe_height * 0.8))),
+            max(safe_width * 2, min(160, int(safe_height * 1.4))),
         )
     else:
         expanded_width = min(safe_width, polygon_width)
