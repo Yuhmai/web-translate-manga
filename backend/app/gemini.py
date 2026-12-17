@@ -6,7 +6,7 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
-from app.config import GEMINI_API_KEY, GEMINI_MODEL
+from app.config import GEMINI_API_KEY, GEMINI_FALLBACK_MODELS, GEMINI_MODEL
 
 logger = logging.getLogger(__name__)
 MAX_GEMINI_ATTEMPTS = 3
@@ -57,26 +57,46 @@ def analyze_page(image_bytes: bytes, mime_type: str) -> dict:
         response_schema=BUBBLE_SCHEMA,
         temperature=0.2,
     )
-    for attempt in range(MAX_GEMINI_ATTEMPTS):
-        try:
-            response = client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=contents,
-                config=config,
-            )
+    model_chain = list(dict.fromkeys([GEMINI_MODEL, *GEMINI_FALLBACK_MODELS]))
+    response = None
+    last_error = None
+    for model_index, model in enumerate(model_chain):
+        for attempt in range(MAX_GEMINI_ATTEMPTS):
+            try:
+                response = client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                )
+                break
+            except genai_errors.APIError as exc:
+                if exc.code not in RETRYABLE_GEMINI_CODES:
+                    raise
+                last_error = exc
+                if attempt < MAX_GEMINI_ATTEMPTS - 1:
+                    delay = 2 ** attempt
+                    logger.warning(
+                        "Gemini model %s returned HTTP %s; retrying in %s seconds (%s/%s)",
+                        model,
+                        exc.code,
+                        delay,
+                        attempt + 1,
+                        MAX_GEMINI_ATTEMPTS - 1,
+                    )
+                    time.sleep(delay)
+                    continue
+                if model_index < len(model_chain) - 1:
+                    logger.warning(
+                        "Gemini model %s remained unavailable; trying fallback model %s",
+                        model,
+                        model_chain[model_index + 1],
+                    )
+        if response is not None:
             break
-        except genai_errors.APIError as exc:
-            if exc.code not in RETRYABLE_GEMINI_CODES or attempt == MAX_GEMINI_ATTEMPTS - 1:
-                raise
-            delay = 2 ** attempt
-            logger.warning(
-                "Gemini returned HTTP %s; retrying request in %s seconds (%s/%s)",
-                exc.code,
-                delay,
-                attempt + 1,
-                MAX_GEMINI_ATTEMPTS - 1,
-            )
-            time.sleep(delay)
+    if response is None:
+        if last_error is not None:
+            raise last_error
+        raise RuntimeError("Không có model Gemini nào được cấu hình")
     if not response.text:
         raise RuntimeError("Gemini không trả về nội dung")
     return json.loads(response.text)

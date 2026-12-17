@@ -21,7 +21,7 @@ pip install -r backend\requirements.txt
 Copy-Item backend\.env.example backend\.env
 ```
 
-Mo `backend\.env`, dien `GEMINI_API_KEY`. `GEMINI_MODEL` mac dinh la `gemini-3.5-flash-lite` va co the thay doi trong file env. `FRONTEND_ORIGIN` mac dinh la domain Render cua frontend nay; khi chay local, dat no thanh `http://localhost:3000`. Font TTF tieng Viet (vi du Be Vietnam Pro) co the dat trong `backend\fonts\`; neu khong co, backend thu dung font he thong.
+Mo `backend\.env`, dien `GEMINI_API_KEY`. App thu `GEMINI_MODEL` (mac dinh `gemini-3.5-flash-lite`), retry loi qua tai tam thoi, roi lan luot thu cac model trong `GEMINI_FALLBACK_MODELS` (`gemini-3.1-flash-lite`, `gemini-3.5-flash`). Chi chuyen model voi loi 429/5xx; loi cau hinh khong bi che. `FRONTEND_ORIGIN` mac dinh la domain Render cua frontend nay; khi chay local, dat no thanh `http://localhost:3000`. Font TTF tieng Viet (vi du Be Vietnam Pro) co the dat trong `backend\fonts\`; neu khong co, backend thu dung font he thong.
 
 ```powershell
 uvicorn app.main:app --app-dir backend --reload --port 8000
