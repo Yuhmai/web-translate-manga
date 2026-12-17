@@ -87,7 +87,12 @@ async def translate(request: TranslateRequest):
         if len(image_bytes) > MAX_IMAGE_BYTES:
             raise ValueError("Ảnh vượt quá giới hạn 20 MB")
         analysis = await asyncio.to_thread(analyze_page, image_bytes, mime_type)
-        bubbles = analysis.get("bubbles", [])
+        bubbles = [
+            bubble for bubble in analysis.get("bubbles", [])
+            if not bubble.get("is_sfx")
+            and str(bubble.get("original_text", "")).strip()
+            and str(bubble.get("translated_text", "")).strip()
+        ]
         rendered = await asyncio.to_thread(render_translated_image, image_bytes, bubbles)
     except Exception as exc:
         logger.exception("Page translation failed")

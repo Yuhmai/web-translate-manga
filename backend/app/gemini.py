@@ -22,6 +22,10 @@ BUBBLE_SCHEMA = {
                 "properties": {
                     "id": {"type": "INTEGER"},
                     "box_2d": {"type": "ARRAY", "items": {"type": "INTEGER"}},
+                    "bubble_shape": {
+                        "type": "STRING",
+                        "enum": ["ellipse", "rounded_rectangle", "rectangle"],
+                    },
                     "original_text": {"type": "STRING"},
                     "translated_text": {"type": "STRING"},
                     "is_sfx": {"type": "BOOLEAN"},
@@ -29,7 +33,7 @@ BUBBLE_SCHEMA = {
                     "text_color_hex": {"type": "STRING"},
                 },
                 "required": [
-                    "id", "box_2d", "original_text", "translated_text",
+                    "id", "box_2d", "bubble_shape", "original_text", "translated_text",
                     "is_sfx", "bg_color_hex", "text_color_hex",
                 ],
             },
@@ -38,10 +42,11 @@ BUBBLE_SCHEMA = {
     "required": ["bubbles"],
 }
 
-TRANSLATION_PROMPT = """Phân tích trang truyện tranh này. Tìm từng vùng chữ đọc được (lời thoại, suy nghĩ, lời dẫn và hiệu ứng âm thanh), không bỏ sót vùng nào.
-Trả về vị trí mỗi vùng dưới dạng box_2d [ymin, xmin, ymax, xmax], tọa độ nguyên chuẩn hóa trong khoảng 0..1000 theo thứ tự trên xuống dưới, trái sang phải.
-Dịch tự nhiên sang tiếng Việt, giữ sắc thái và tên riêng nhất quán. Với SFX, dịch ngắn gọn phù hợp hình ảnh. Nếu không đọc được chữ, không tự đoán và bỏ qua vùng đó.
-Ước lượng màu nền và màu chữ hiện tại trong vùng. Chỉ trả JSON đúng schema."""
+TRANSLATION_PROMPT = """Chỉ tìm chữ nằm bên trong bong bóng hội thoại hoặc bong bóng suy nghĩ. Bỏ qua hoàn toàn SFX, chữ trang trí, biển hiệu, lời dẫn trong khung chữ nhật, chữ trên quần áo/nền và mọi chữ không nằm trong bong bóng thoại.
+Mỗi mục phải tương ứng với đúng một bong bóng có chữ đọc được. Không đoán chữ mờ hoặc không đọc được.
+box_2d là [ymin, xmin, ymax, xmax] chuẩn hóa 0..1000, bao sát phần NỀN BÊN TRONG có thể thay chữ của bong bóng. Không lấy bounding box của chữ, không gồm viền, đuôi bong bóng, tia/hiệu ứng xung quanh hoặc vùng ngoài bong bóng. Chừa mép trong để khi tô nền không chạm ra ngoài.
+bubble_shape chỉ chọn ellipse, rounded_rectangle hoặc rectangle theo hình dạng phần nền bên trong. Nếu không xác định được vùng nền an toàn bằng một trong các hình này, hãy bỏ qua bong bóng đó.
+Dịch tự nhiên sang tiếng Việt, giữ sắc thái và tên riêng. Ước lượng màu nền bên trong và màu chữ gốc. is_sfx luôn false. Chỉ trả JSON đúng schema."""
 
 
 def analyze_page(image_bytes: bytes, mime_type: str) -> dict:

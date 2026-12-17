@@ -2,12 +2,12 @@ import io
 import re
 from pathlib import Path
 
-import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from app.config import FONT_DIR
 
 COLOR_PATTERN = re.compile(r"^#[0-9a-fA-F]{6}$")
+SUPPORTED_BUBBLE_SHAPES = {"ellipse", "rounded_rectangle", "rectangle"}
 _FONT_PATH: str | None = None
 
 
@@ -37,6 +37,43 @@ def _rgb(value: str, fallback: tuple[int, int, int]) -> tuple[int, int, int]:
     if not COLOR_PATTERN.fullmatch(value or ""):
         return fallback
     return tuple(int(value[index:index + 2], 16) for index in (1, 3, 5))
+
+
+def _pixel_box(box: list, width: int, height: int) -> tuple[int, int, int, int] | None:
+    if not isinstance(box, (list, tuple)) or len(box) != 4:
+        return None
+    try:
+        ymin, xmin, ymax, xmax = [max(0, min(1000, int(value))) for value in box]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    x1, y1 = int(xmin * width / 1000), int(ymin * height / 1000)
+    x2, y2 = int(xmax * width / 1000), int(ymax * height / 1000)
+    if x2 - x1 < 8 or y2 - y1 < 8:
+        return None
+    return x1, y1, min(width, x2), min(height, y2)
+
+
+def _bubble_mask(
+    size: tuple[int, int],
+    bounds: tuple[int, int, int, int],
+    shape: str,
+) -> Image.Image:
+    mask = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(mask)
+    x1, y1, x2, y2 = bounds
+    inset = max(1, min(x2 - x1, y2 - y1) // 40)
+    box = (x1 + inset, y1 + inset, x2 - inset, y2 - inset)
+    if shape == "ellipse":
+        draw.ellipse(box, fill=255)
+    elif shape == "rounded_rectangle":
+        draw.rounded_rectangle(
+            box,
+            radius=max(2, min(x2 - x1, y2 - y1) // 8),
+            fill=255,
+        )
+    elif shape == "rectangle":
+        draw.rectangle(box, fill=255)
+    return mask
 
 
 def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_width: int) -> list[str]:
@@ -71,56 +108,33 @@ def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, 
 
 
 def render_translated_image(image_bytes: bytes, bubbles: list[dict]) -> bytes:
-    source = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-    image = np.array(source)
-    height, width = image.shape[:2]
-
+    output = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    width, height = output.size
     for bubble in bubbles:
-        if not str(bubble.get("translated_text", "")).strip():
+        if bubble.get("is_sfx") or not str(bubble.get("translated_text", "")).strip():
             continue
-        box = bubble.get("box_2d", [])
-        if len(box) != 4:
+        bounds = _pixel_box(bubble.get("box_2d", []), width, height)
+        shape = bubble.get("bubble_shape")
+        if bounds is None or not isinstance(shape, str) or shape not in SUPPORTED_BUBBLE_SHAPES:
             continue
-        ymin, xmin, ymax, xmax = [max(0, min(1000, int(value))) for value in box]
-        x1, y1 = int(xmin * width / 1000), int(ymin * height / 1000)
-        x2, y2 = int(xmax * width / 1000), int(ymax * height / 1000)
-        x1, x2 = sorted((max(0, min(width - 1, x1)), max(0, min(width, x2))))
-        y1, y2 = sorted((max(0, min(height - 1, y1)), max(0, min(height, y2))))
-        if x2 - x1 < 4 or y2 - y1 < 4:
-            continue
+        mask = _bubble_mask(output.size, bounds, shape)
+        output.paste(_rgb(bubble.get("bg_color_hex", ""), (255, 255, 255)), mask=mask)
 
-        pad = max(2, min(x2 - x1, y2 - y1) // 12)
-        xa, xb = max(0, x1 - pad), min(width, x2 + pad)
-        ya, yb = max(0, y1 - pad), min(height, y2 + pad)
-        perimeter = np.concatenate((
-            image[ya:min(yb, ya + pad), xa:xb].reshape(-1, 3),
-            image[max(ya, yb - pad):yb, xa:xb].reshape(-1, 3),
-            image[ya:yb, xa:min(xb, xa + pad)].reshape(-1, 3),
-            image[ya:yb, max(xa, xb - pad):xb].reshape(-1, 3),
-        ))
-        fallback_bg = tuple(int(value) for value in np.median(perimeter, axis=0)) if perimeter.size else (255, 255, 255)
-        bg = _rgb(bubble.get("bg_color_hex", ""), fallback_bg)
-
-        image[y1:y2, x1:x2] = bg
-
-    output = Image.fromarray(image)
-    draw = ImageDraw.Draw(output)
     font_path = _font_path()
     for bubble in bubbles:
-        box = bubble.get("box_2d", [])
         text = str(bubble.get("translated_text", "")).strip()
-        if len(box) != 4 or not text:
+        if bubble.get("is_sfx") or not text:
             continue
-        ymin, xmin, ymax, xmax = [max(0, min(1000, int(value))) for value in box]
-        x1, y1 = int(xmin * width / 1000), int(ymin * height / 1000)
-        x2, y2 = int(xmax * width / 1000), int(ymax * height / 1000)
-        x1, x2 = sorted((max(0, x1), min(width, x2)))
-        y1, y2 = sorted((max(0, y1), min(height, y2)))
-        if x2 - x1 < 4 or y2 - y1 < 4:
+        bounds = _pixel_box(bubble.get("box_2d", []), width, height)
+        shape = bubble.get("bubble_shape")
+        if bounds is None or not isinstance(shape, str) or shape not in SUPPORTED_BUBBLE_SHAPES:
             continue
+        x1, y1, x2, y2 = bounds
         inset_x, inset_y = max(2, (x2 - x1) // 12), max(2, (y2 - y1) // 12)
         max_width, max_height = max(1, x2 - x1 - 2 * inset_x), max(1, y2 - y1 - 2 * inset_y)
-        font = ImageFont.load_default()
+        text_layer = Image.new("RGBA", output.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(text_layer)
+        font: ImageFont.ImageFont = ImageFont.load_default()
         lines: list[str] = [text]
         for size in range(max(9, min(38, max_height)), 7, -1):
             try:
@@ -140,6 +154,8 @@ def render_translated_image(image_bytes: bytes, bubbles: list[dict]) -> bytes:
             line_width = draw.textlength(line, font=font)
             draw.text((x1 + (x2 - x1 - line_width) / 2, y), line, font=font, fill=color)
             y += line_height
+        text_layer.putalpha(ImageChops.multiply(text_layer.getchannel("A"), _bubble_mask(output.size, bounds, shape)))
+        output = Image.alpha_composite(output.convert("RGBA"), text_layer).convert("RGB")
 
     result = io.BytesIO()
     output.save(result, format="PNG")
